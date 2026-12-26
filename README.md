@@ -6,7 +6,7 @@ This repository is an internal Go module of the Galben node (`galben.org/node/in
 
 ## Features
 
-- Defaults, environment variables and explicit overrides
+- Defaults and explicit overrides (GALBEN_* environment variables are ignored)
 - Network-specific data directories and resource limits
 - Configuration validation for storage, mining and P2P
 

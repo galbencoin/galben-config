@@ -62,15 +62,12 @@ func (c Config) Directory(mode protocol.NetworkMode) string {
 	return filepath.Join(c.DataDir, name)
 }
 
-// Load resolves explicit GALBEN_* overrides, environment, then defaults.
-// Passing Config directly to the node bypasses environment lookup.
+// Load resolves explicit GALBEN_* overrides, then defaults.
+// GALBEN_* environment variables are ignored.
 func Load(overrides map[string]string) (Config, error) {
 	get := func(key, def string) string {
 		key = "GALBEN_" + key
 		if s, ok := overrides[key]; ok {
-			return s
-		}
-		if s, ok := os.LookupEnv(key); ok {
 			return s
 		}
 		return def
