@@ -9,6 +9,7 @@ This repository is an internal Go module of the Galben node (`galben.org/node/in
 - Defaults and explicit overrides (GALBEN_* environment variables are ignored)
 - Network-specific data directories and resource limits
 - Configuration validation for storage, mining and P2P
+- Explicit `GALBEN_P2P_LISTEN_ADDRESS` (empty for automatic IPv4/IPv6) and testnet-only `GALBEN_P2P_LOCAL_ONLY` overrides. Local-only accepts only literal loopback listen addresses.
 
 ## Requirements
 

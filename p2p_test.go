@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"galben.org/node/internal/protocol"
+	"testing"
+)
 
 func TestNetworkOverrides(t *testing.T) {
 	t.Setenv("GALBEN_P2P_PORT", "invalid")
@@ -23,6 +26,8 @@ func TestNetworkEnvironmentIgnored(t *testing.T) {
 	}
 	values := map[string]string{
 		"GALBEN_P2P_PORT":                                "28445",
+		"GALBEN_P2P_LISTEN_ADDRESS":                      "127.0.0.1",
+		"GALBEN_P2P_LOCAL_ONLY":                          "true",
 		"GALBEN_P2P_MEMORY_MIB":                          "600",
 		"GALBEN_P2P_UPLOAD_MIB_PER_SECOND":               "8",
 		"GALBEN_P2P_DOWNLOAD_MIB_PER_SECOND":             "16",
@@ -67,5 +72,48 @@ func TestNetworkEnvironmentIgnored(t *testing.T) {
 		if _, err := Load(map[string]string{"GALBEN_P2P_PORT": value}); err == nil {
 			t.Fatal(value)
 		}
+	}
+}
+
+func TestListenPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		address      string
+		local, valid bool
+		want         string
+	}{
+		{"", false, true, "0.0.0.0"},
+		{"127.0.0.1", false, true, "127.0.0.1"},
+		{"::1", false, true, "::1"},
+		{"0.0.0.0", false, true, "0.0.0.0"},
+		{"::", false, true, "::"},
+		{"localhost", false, false, ""},
+		{"127.0.0.1:28444", false, false, ""},
+		{"::ffff:127.0.0.1", false, false, ""},
+		{"fe80::1%eth0", false, false, ""},
+		{"ff02::1", false, false, ""},
+		{"", true, true, "127.0.0.1"},
+		{"127.0.0.2", true, true, "127.0.0.2"},
+		{"::1", true, true, "::1"},
+		{"0.0.0.0", true, false, ""},
+		{"::", true, false, ""},
+		{"192.0.2.1", true, false, ""},
+		{"10.0.0.2", true, false, ""},
+	} {
+		p := P2P{ListenAddress: tc.address, LocalOnly: tc.local}
+		ips, err := p.ListenIPs()
+		valid := tc.valid && (!tc.local || protocol.CompiledNetworkMode == protocol.TestNetwork)
+		if (err == nil) != valid {
+			t.Fatal(tc, err)
+		}
+		if valid && (ips[0].String() != tc.want || (tc.address == "" && len(ips) != 2) || (tc.address != "" && len(ips) != 1)) {
+			t.Fatal(tc, ips)
+		}
+	}
+	if _, err := Load(map[string]string{"GALBEN_P2P_LOCAL_ONLY": "invalid"}); err == nil {
+		t.Fatal("invalid bool accepted")
+	}
+	c, err := Load(map[string]string{"GALBEN_P2P_LISTEN_ADDRESS": "::1", "GALBEN_P2P_LOCAL_ONLY": "false"})
+	if err != nil || c.P2P.ListenAddress != "::1" || c.P2P.LocalOnly {
+		t.Fatal(c, err)
 	}
 }

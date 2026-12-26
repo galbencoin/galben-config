@@ -32,6 +32,7 @@ type Config struct {
 	PruneGiB, MempoolMiB, DBCacheMiB, MinFreeDiskGiB uint64
 	TxIndex, AddressIndex                            bool
 	MiningRefresh                                    time.Duration
+	ReconstructionTimeout                            time.Duration
 	Validation                                       validation.Limits
 }
 
@@ -136,6 +137,9 @@ func Load(overrides map[string]string) (Config, error) {
 }
 
 func (c Config) Validate() error {
+	if c.ReconstructionTimeout != 0 && (protocol.CompiledNetworkMode != protocol.TestNetwork || c.ReconstructionTimeout < time.Second) {
+		return fmt.Errorf("invalid testnet reconstruction timeout")
+	}
 	if c.P2P != (P2P{}) {
 		if err := c.P2P.Validate(); err != nil {
 			return err

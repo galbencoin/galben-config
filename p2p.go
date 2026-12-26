@@ -3,10 +3,15 @@ package config
 import (
 	"fmt"
 	"math"
+	"net/netip"
 	"strconv"
+
+	"galben.org/node/internal/protocol"
 )
 
 type P2P struct {
+	ListenAddress                   string
+	LocalOnly                       bool
 	Port                            int
 	MemoryMiB                       int
 	UploadMiBPerSecond              int
@@ -35,6 +40,7 @@ type P2P struct {
 
 func loadP2P(get func(string, string) string, count func(string, uint64) int) (P2P, error) {
 	p := P2P{
+		ListenAddress:                   get("P2P_LISTEN_ADDRESS", ""),
 		Port:                            count("P2P_PORT", 28444),
 		MemoryMiB:                       count("P2P_MEMORY_MIB", 768),
 		UploadMiBPerSecond:              count("P2P_UPLOAD_MIB_PER_SECOND", 0),
@@ -64,9 +70,16 @@ func loadP2P(get func(string, string) string, count func(string, uint64) int) (P
 		return p, fmt.Errorf("GALBEN_P2P_MEMPOOL_SYNC: %w", err)
 	}
 	p.MempoolSync = enabled
+	p.LocalOnly, err = strconv.ParseBool(get("P2P_LOCAL_ONLY", "false"))
+	if err != nil {
+		return p, fmt.Errorf("GALBEN_P2P_LOCAL_ONLY: %w", err)
+	}
 	return p, nil
 }
 func (p P2P) Validate() error {
+	if _, err := p.ListenIPs(); err != nil {
+		return err
+	}
 	if p.Port < 1 || p.Port > 65535 || p.MemoryMiB < 272 || int64(p.MemoryMiB) > math.MaxInt64/MiB || p.UploadMiBPerSecond > math.MaxInt/MiB || p.DownloadMiBPerSecond > math.MaxInt/MiB || p.UploadMiBPerSecond < 0 || p.DownloadMiBPerSecond < 0 {
 		return fmt.Errorf("invalid P2P port or transfer budget")
 	}
@@ -77,4 +90,26 @@ func (p P2P) Validate() error {
 		return fmt.Errorf("invalid P2P synchronization limits")
 	}
 	return nil
+}
+
+// ListenIPs returns the ordered listen policy. An empty address selects
+// IPv4 and IPv6 (IPv6 is optional); an explicit literal is mandatory.
+func (p P2P) ListenIPs() ([]netip.Addr, error) {
+	if p.LocalOnly && protocol.CompiledNetworkMode != protocol.TestNetwork {
+		return nil, fmt.Errorf("local-only P2P is available only in testnet")
+	}
+	if p.ListenAddress == "" {
+		if p.LocalOnly {
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.IPv6Loopback()}, nil
+		}
+		return []netip.Addr{netip.IPv4Unspecified(), netip.IPv6Unspecified()}, nil
+	}
+	ip, err := netip.ParseAddr(p.ListenAddress)
+	if err != nil || ip.Zone() != "" || ip.Is4In6() || ip.IsMulticast() {
+		return nil, fmt.Errorf("P2P listen address must be an unscoped IPv4 or IPv6 literal")
+	}
+	if p.LocalOnly && !ip.IsLoopback() {
+		return nil, fmt.Errorf("local-only P2P requires a loopback listen address")
+	}
+	return []netip.Addr{ip}, nil
 }
