@@ -6,10 +6,9 @@ This repository is an internal Go module of the Galben node (`galben.org/node/in
 
 ## Features
 
-- Defaults and explicit overrides (GALBEN_* environment variables are ignored)
+- Defaults and explicit overrides
 - Network-specific data directories and resource limits
-- Configuration validation for storage, mining and P2P
-- Explicit `GALBEN_P2P_LISTEN_ADDRESS` (empty for automatic IPv4/IPv6) and testnet-only `GALBEN_P2P_LOCAL_ONLY` overrides. Local-only accepts only literal loopback listen addresses.
+- Configuration validation for storage, block validation, mining and P2P
 
 ## Loading settings
 
@@ -17,11 +16,54 @@ Pass overrides directly to `Load`. The keys in the map start with `GALBEN_`.
 The loader does not read a `.env` file or take these options from the
 process environment. Use command-line flags such as `--data-dir` in the daemon.
 
-An explicit, nonempty `GALBEN_DATA_DIR` bypasses home directory lookup.
-On Windows the default uses `LOCALAPPDATA` first. If no automatic directory
-is available, `errors.Is(err, config.ErrDefaultDir)` identifies the error.
-The caller must set `DataDir` and call `Validate` before using the returned
-settings. Other errors must be handled before using the configuration.
+```go
+cfg, err := config.Load(map[string]string{
+	"GALBEN_DATA_DIR": "./data",
+	"GALBEN_P2P_PORT": "28445",
+})
+```
+
+`Load` ignores keys that it does not recognize. It returns an error for a
+value that cannot be parsed or is out of range. `Validate` repeats the checks
+on a modified configuration.
+
+## Data directory
+
+`Config.Directory` adds `mainnet` or `testnet` to the base directory. The
+default base depends on the platform:
+
+| Platform | Default |
+| --- | --- |
+| Linux and other systems | `~/.local/share/galben` |
+| macOS | `~/Library/Application Support/Galben` |
+| Windows | `%LOCALAPPDATA%\Galben`, or `AppData\Local\Galben` in the user profile |
+
+An explicit, nonempty `GALBEN_DATA_DIR` bypasses the home directory lookup.
+If no automatic directory is available, `errors.Is(err, config.ErrDefaultDir)`
+identifies the error. The caller must set `DataDir` and call `Validate` before
+using the returned settings. Other errors must be handled before using the
+configuration.
+
+## Settings
+
+All keys in the following tables omit the `GALBEN_` prefix.
+
+### Storage, validation and mining
+
+| Key | Default | Meaning |
+| --- | ---: | --- |
+| `DATA_DIR` | Platform default | Base data directory |
+| `PRUNE_GIB` | 0 | Budget for historical blocks and undo data in GiB. Use 0 for full history or at least 5. |
+| `MIN_FREE_DISK_GIB` | 2 | Free space reserve in GiB. 0 disables the check. |
+| `DB_CACHE_MIB` | 128 | Database cache in MiB |
+| `TX_INDEX` | false | Transaction index |
+| `ADDRESS_INDEX` | false | Address index |
+| `MEMPOOL_MIB` | 256 | Mempool memory in MiB |
+| `MAX_CONCURRENT_VALIDATIONS` | 2 | Concurrent block validations |
+| `MAX_PENDING_BLOCKS` | 128 | Blocks waiting for activation |
+| `MAX_PENDING_MEMORY_MIB` | 512 | Memory for pending blocks in MiB |
+| `SIGNATURE_WORKERS` | 0 | Signature workers. 0 uses `GOMAXPROCS`. |
+| `MINING_REFRESH_SECONDS` | 10 | Minimum time before a mempool change replaces a mining job |
 
 The pending block queue defaults to 512 MiB. Allow at least the largest
 block on the selected network (272 MiB under the default rules) to admit
@@ -29,17 +71,52 @@ one maximum-size block into an empty queue. A smaller positive budget
 is accepted for compatibility but may reject a valid block, including a
 locally mined block. Other queued blocks also consume this budget.
 
-The retry count excludes the initial request. On 32-bit systems the
-maximum is 2147483646. On 64-bit systems `Load` accepts up to 2147483647.
+### P2P
+
+| Key | Default | Meaning |
+| --- | ---: | --- |
+| `P2P_LISTEN_ADDRESS` | Empty | Literal IPv4 or IPv6 address. Empty selects both families, with optional IPv6. |
+| `P2P_LOCAL_ONLY` | false | Restricts P2P to loopback. Testnet only. |
+| `P2P_PORT` | 28444 | TCP and UDP port |
+| `P2P_MEMORY_MIB` | 768 | Memory for transfers and block reconstruction. Minimum 272. |
+| `P2P_UPLOAD_MIB_PER_SECOND` | 0 | Upload limit. 0 disables it. |
+| `P2P_DOWNLOAD_MIB_PER_SECOND` | 0 | Download limit. 0 disables it. |
+| `P2P_MAX_PEERS` | 64 | Total connections |
+| `P2P_MAX_INBOUND` | 48 | Inbound connections |
+| `P2P_MAX_OUTBOUND` | 16 | Outbound connections |
+| `P2P_MIN_OUTBOUND` | 8 | Outbound connections reserved within the total |
+| `P2P_MAX_PEERS_PER_IP` | 2 | Connections per IP address |
+| `P2P_MAX_OUTBOUND_PEERS_PER_IPV4_SUBNET` | 2 | Outbound connections per IPv4 /16 |
+| `P2P_MAX_OUTBOUND_PEERS_PER_IPV6_SUBNET` | 2 | Outbound connections per IPv6 /48 |
+| `P2P_MAX_KNOWN_PEERS` | 5000 | Remembered peers |
+| `P2P_MAX_SYNC_PEERS` | 4 | Synchronization sources |
+| `P2P_MAX_CONCURRENT_BLOCK_DOWNLOADS` | 2 | Concurrent block downloads |
+| `P2P_MAX_PENDING_HEADERS` | 5000 | Pending headers |
+| `P2P_MAX_REQUEST_RETRIES` | 3 | Retries after the initial request |
+| `P2P_HEADERS_TIMEOUT_SECONDS` | 15 | Header request timeout |
+| `P2P_BLOCK_DOWNLOAD_IDLE_TIMEOUT_SECONDS` | 30 | Maximum time without receiving data |
+| `P2P_BLOCK_DOWNLOAD_TIMEOUT_SECONDS` | 600 | Complete block timeout. Not lower than the idle timeout. |
+| `P2P_MEMPOOL_SYNC` | true | Mempool synchronization |
+| `P2P_MEMPOOL_SYNC_PEERS` | 3 | Peers per mempool synchronization |
+| `P2P_MEMPOOL_SYNC_INTERVAL_SECONDS` | 900 | Time between mempool synchronizations |
+| `P2P_MAX_CONCURRENT_TX_REQUESTS` | 32 | Concurrent transaction requests |
+| `P2P_TRANSACTION_TIMEOUT_SECONDS` | 10 | Transaction request timeout |
+
+- The sum of `P2P_MAX_INBOUND` and `P2P_MIN_OUTBOUND` cannot exceed `P2P_MAX_PEERS`.
+- An explicit listen address must be available when the node starts. Local-only mode accepts only literal loopback addresses.
+- On 32-bit systems the maximum retry count is 2147483646. On 64-bit systems `Load` accepts up to 2147483647.
+
+`Config.ReconstructionTimeout` has no key. The node sets it only for
+experimental testnet rules.
 
 ## Requirements
 
 - Go 1.27.4 or later, as specified in `go.mod`.
-- The related Galben modules in sibling directories, using the shared Go workspace.
+- The Galben module versions pinned in `go.mod`, from the module cache or a configured proxy. To work on several modules together, add their sibling checkouts to a local Go workspace.
 
 ## Testing
 
-Run from this repository directory:
+Run both build profiles from this repository directory:
 
 ```sh
 go test ./...
