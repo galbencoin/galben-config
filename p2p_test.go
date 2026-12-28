@@ -1,11 +1,16 @@
 package config
 
 import (
-	"galben.org/node/internal/protocol"
+	"math"
+	"strconv"
 	"testing"
+	"time"
+
+	"galben.org/node/internal/protocol"
 )
 
 func TestNetworkOverrides(t *testing.T) {
+	setTestHome(t)
 	t.Setenv("GALBEN_P2P_PORT", "invalid")
 	t.Setenv("GALBEN_P2P_MEMPOOL_SYNC", "invalid")
 	c, e := Load(map[string]string{"GALBEN_P2P_PORT": "28445", "GALBEN_P2P_MEMORY_MIB": "600", "GALBEN_P2P_MAX_KNOWN_PEERS": "800", "GALBEN_P2P_MEMPOOL_SYNC": "false", "GALBEN_P2P_MAX_CONCURRENT_BLOCK_DOWNLOADS": "3", "GALBEN_P2P_MAX_CONCURRENT_TX_REQUESTS": "12"})
@@ -20,6 +25,7 @@ func TestNetworkOverrides(t *testing.T) {
 }
 
 func TestNetworkEnvironmentIgnored(t *testing.T) {
+	setTestHome(t)
 	want, err := Load(nil)
 	if err != nil || want.P2P.Port != 28444 || want.P2P.MemoryMiB != 768 || !want.P2P.MempoolSync {
 		t.Fatal(want.P2P, err)
@@ -76,6 +82,7 @@ func TestNetworkEnvironmentIgnored(t *testing.T) {
 }
 
 func TestListenPolicy(t *testing.T) {
+	setTestHome(t)
 	for _, tc := range []struct {
 		address      string
 		local, valid bool
@@ -105,7 +112,18 @@ func TestListenPolicy(t *testing.T) {
 		if (err == nil) != valid {
 			t.Fatal(tc, err)
 		}
-		if valid && (ips[0].String() != tc.want || (tc.address == "" && len(ips) != 2) || (tc.address != "" && len(ips) != 1)) {
+		if !valid {
+			continue
+		}
+		if tc.address == "" {
+			second := "::"
+			if tc.local {
+				second = "::1"
+			}
+			if len(ips) != 2 || ips[0].String() != tc.want || ips[1].String() != second {
+				t.Fatal(tc, ips)
+			}
+		} else if len(ips) != 1 || ips[0].String() != tc.want {
 			t.Fatal(tc, ips)
 		}
 	}
@@ -115,5 +133,143 @@ func TestListenPolicy(t *testing.T) {
 	c, err := Load(map[string]string{"GALBEN_P2P_LISTEN_ADDRESS": "::1", "GALBEN_P2P_LOCAL_ONLY": "false"})
 	if err != nil || c.P2P.ListenAddress != "::1" || c.P2P.LocalOnly {
 		t.Fatal(c, err)
+	}
+}
+
+func TestP2PDefaultsAndLimits(t *testing.T) {
+	dir := t.TempDir()
+	c, err := Load(map[string]string{"GALBEN_DATA_DIR": dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := P2P{
+		Port:                            28444,
+		MemoryMiB:                       768,
+		MaxPeers:                        64,
+		MaxInbound:                      48,
+		MaxOutbound:                     16,
+		MinOutbound:                     8,
+		MaxPeersPerIP:                   2,
+		MaxOutboundPeersPerIPv4Subnet:   2,
+		MaxOutboundPeersPerIPv6Subnet:   2,
+		MaxKnownPeers:                   5000,
+		MaxSyncPeers:                    4,
+		MaxConcurrentBlockDownloads:     2,
+		MaxPendingHeaders:               5000,
+		MaxRequestRetries:               3,
+		HeadersTimeoutSeconds:           15,
+		BlockDownloadIdleTimeoutSeconds: 30,
+		BlockDownloadTimeoutSeconds:     600,
+		MempoolSyncPeers:                3,
+		MempoolSyncIntervalSeconds:      900,
+		MaxConcurrentTxRequests:         32,
+		TransactionTimeoutSeconds:       10,
+		MempoolSync:                     true,
+	}
+	if c.P2P != want {
+		t.Fatal(c.P2P, want)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*P2P)
+	}{
+		{"port zero", func(p *P2P) { p.Port = 0 }},
+		{"port overflow", func(p *P2P) { p.Port = 65536 }},
+		{"memory", func(p *P2P) { p.MemoryMiB = 271 }},
+		{"upload", func(p *P2P) { p.UploadMiBPerSecond = -1 }},
+		{"download", func(p *P2P) { p.DownloadMiBPerSecond = -1 }},
+		{"upload overflow", func(p *P2P) { p.UploadMiBPerSecond = math.MaxInt/MiB + 1 }},
+		{"download overflow", func(p *P2P) { p.DownloadMiBPerSecond = math.MaxInt/MiB + 1 }},
+		{"peers", func(p *P2P) { p.MaxPeers = 0 }},
+		{"peer overflow", func(p *P2P) { p.MaxPeers = 65536 }},
+		{"inbound", func(p *P2P) { p.MaxInbound = -1 }},
+		{"inbound above total", func(p *P2P) { p.MaxInbound = p.MaxPeers + 1 }},
+		{"outbound reserve", func(p *P2P) { p.MaxInbound = p.MaxPeers - p.MinOutbound + 1 }},
+		{"outbound minimum", func(p *P2P) { p.MinOutbound = 0 }},
+		{"outbound below minimum", func(p *P2P) { p.MaxOutbound = p.MinOutbound - 1 }},
+		{"outbound above total", func(p *P2P) { p.MaxOutbound = p.MaxPeers + 1 }},
+		{"per IP", func(p *P2P) { p.MaxPeersPerIP = 0 }},
+		{"IPv4 subnet", func(p *P2P) { p.MaxOutboundPeersPerIPv4Subnet = 0 }},
+		{"IPv6 subnet", func(p *P2P) { p.MaxOutboundPeersPerIPv6Subnet = 0 }},
+		{"known peers", func(p *P2P) { p.MaxKnownPeers = 0 }},
+		{"sync peers", func(p *P2P) { p.MaxSyncPeers = 0 }},
+		{"downloads", func(p *P2P) { p.MaxConcurrentBlockDownloads = 0 }},
+		{"pending headers", func(p *P2P) { p.MaxPendingHeaders = 0 }},
+		{"headers timeout", func(p *P2P) { p.HeadersTimeoutSeconds = 0 }},
+		{"idle timeout", func(p *P2P) { p.BlockDownloadIdleTimeoutSeconds = 0 }},
+		{"download timeout", func(p *P2P) { p.BlockDownloadTimeoutSeconds = p.BlockDownloadIdleTimeoutSeconds - 1 }},
+		{"mempool peers", func(p *P2P) { p.MempoolSyncPeers = 0 }},
+		{"mempool interval", func(p *P2P) { p.MempoolSyncIntervalSeconds = 0 }},
+		{"transaction requests", func(p *P2P) { p.MaxConcurrentTxRequests = 0 }},
+		{"transaction timeout", func(p *P2P) { p.TransactionTimeoutSeconds = 0 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := c.P2P
+			tc.change(&p)
+			if p.Validate() == nil {
+				t.Fatal("invalid P2P settings accepted", p)
+			}
+		})
+	}
+	p := c.P2P
+	p.Port, p.MemoryMiB = 65535, 272
+	p.MaxInbound = p.MaxPeers - p.MinOutbound
+	p.BlockDownloadTimeoutSeconds = p.BlockDownloadIdleTimeoutSeconds
+	p.UploadMiBPerSecond, p.DownloadMiBPerSecond = math.MaxInt/MiB, math.MaxInt/MiB
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRequestRetries(t *testing.T) {
+	dir := t.TempDir()
+	c, err := Load(map[string]string{"GALBEN_DATA_DIR": dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{-1, 0, 3, math.MaxInt - 1, math.MaxInt} {
+		p := c.P2P
+		p.MaxRequestRetries = n
+		if (p.Validate() == nil) != (n >= 0 && n < math.MaxInt) {
+			t.Fatal(n)
+		}
+	}
+	for _, n := range []int64{math.MaxInt32 - 1, math.MaxInt32, math.MaxInt32 + 1} {
+		_, err := Load(map[string]string{"GALBEN_DATA_DIR": dir, "GALBEN_P2P_MAX_REQUEST_RETRIES": strconv.FormatInt(n, 10)})
+		if (err == nil) != (n <= math.MaxInt32 && n < math.MaxInt) {
+			t.Fatal(n, err)
+		}
+	}
+}
+
+func TestP2PDurationOverflow(t *testing.T) {
+	if strconv.IntSize != 64 {
+		t.Skip("all positive 32-bit second counts fit in time.Duration")
+	}
+	c, err := Load(map[string]string{"GALBEN_DATA_DIR": t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	maxSeconds := int64(math.MaxInt64 / int64(time.Second))
+	p := c.P2P
+	p.HeadersTimeoutSeconds = int(maxSeconds)
+	p.BlockDownloadIdleTimeoutSeconds = int(maxSeconds)
+	p.BlockDownloadTimeoutSeconds = int(maxSeconds)
+	p.MempoolSyncIntervalSeconds = int(maxSeconds)
+	p.TransactionTimeoutSeconds = int(maxSeconds)
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []*int{&p.HeadersTimeoutSeconds, &p.BlockDownloadIdleTimeoutSeconds, &p.BlockDownloadTimeoutSeconds, &p.MempoolSyncIntervalSeconds, &p.TransactionTimeoutSeconds} {
+		*field = int(maxSeconds + 1)
+		if p.Validate() == nil {
+			t.Fatal("timeout overflow accepted", p)
+		}
+		*field = int(maxSeconds)
+	}
+	maxMiB := int64(math.MaxInt64 / MiB)
+	p.MemoryMiB = int(maxMiB + 1)
+	if p.Validate() == nil {
+		t.Fatal("memory overflow accepted")
 	}
 }

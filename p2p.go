@@ -5,7 +5,10 @@ import (
 	"math"
 	"net/netip"
 	"strconv"
+	"time"
 
+	"galben.org/node/internal/block"
+	"galben.org/node/internal/p2p"
 	"galben.org/node/internal/protocol"
 )
 
@@ -41,7 +44,7 @@ type P2P struct {
 func loadP2P(get func(string, string) string, count func(string, uint64) int) (P2P, error) {
 	p := P2P{
 		ListenAddress:                   get("P2P_LISTEN_ADDRESS", ""),
-		Port:                            count("P2P_PORT", 28444),
+		Port:                            count("P2P_PORT", p2p.DefaultPort),
 		MemoryMiB:                       count("P2P_MEMORY_MIB", 768),
 		UploadMiBPerSecond:              count("P2P_UPLOAD_MIB_PER_SECOND", 0),
 		DownloadMiBPerSecond:            count("P2P_DOWNLOAD_MIB_PER_SECOND", 0),
@@ -80,16 +83,24 @@ func (p P2P) Validate() error {
 	if _, err := p.ListenIPs(); err != nil {
 		return err
 	}
-	if p.Port < 1 || p.Port > 65535 || p.MemoryMiB < 272 || int64(p.MemoryMiB) > math.MaxInt64/MiB || p.UploadMiBPerSecond > math.MaxInt/MiB || p.DownloadMiBPerSecond > math.MaxInt/MiB || p.UploadMiBPerSecond < 0 || p.DownloadMiBPerSecond < 0 {
+	if p.Port < 1 || p.Port > 65535 || p.MemoryMiB < (block.MaxBlockSize+MiB-1)/MiB || int64(p.MemoryMiB) > math.MaxInt64/MiB || p.UploadMiBPerSecond > math.MaxInt/MiB || p.DownloadMiBPerSecond > math.MaxInt/MiB || p.UploadMiBPerSecond < 0 || p.DownloadMiBPerSecond < 0 {
 		return fmt.Errorf("invalid P2P port or transfer budget")
 	}
 	if p.MaxPeers < 1 || p.MaxPeers > 65535 || p.MaxInbound < 0 || p.MaxInbound > p.MaxPeers || p.MinOutbound < 1 || p.MaxOutbound < p.MinOutbound || p.MaxOutbound > p.MaxPeers || p.MaxInbound+p.MinOutbound > p.MaxPeers || p.MaxPeersPerIP < 1 || p.MaxOutboundPeersPerIPv4Subnet < 1 || p.MaxOutboundPeersPerIPv6Subnet < 1 || p.MaxKnownPeers < 1 {
 		return fmt.Errorf("invalid P2P connection limits")
 	}
-	if p.MaxSyncPeers < 1 || p.MaxConcurrentBlockDownloads < 1 || p.MaxPendingHeaders < 1 || p.MaxRequestRetries < 0 || p.HeadersTimeoutSeconds < 1 || p.BlockDownloadIdleTimeoutSeconds < 1 || p.BlockDownloadTimeoutSeconds < p.BlockDownloadIdleTimeoutSeconds || p.MempoolSyncPeers < 1 || p.MempoolSyncIntervalSeconds < 1 || p.MaxConcurrentTxRequests < 1 || p.TransactionTimeoutSeconds < 1 {
+	// The initial request and all retries must fit in an int.
+	if p.MaxRequestRetries < 0 || p.MaxRequestRetries == math.MaxInt {
+		return fmt.Errorf("GALBEN_P2P_MAX_REQUEST_RETRIES out of range")
+	}
+	if p.MaxSyncPeers < 1 || p.MaxConcurrentBlockDownloads < 1 || p.MaxPendingHeaders < 1 || !validSeconds(p.HeadersTimeoutSeconds) || !validSeconds(p.BlockDownloadIdleTimeoutSeconds) || !validSeconds(p.BlockDownloadTimeoutSeconds) || p.BlockDownloadTimeoutSeconds < p.BlockDownloadIdleTimeoutSeconds || p.MempoolSyncPeers < 1 || !validSeconds(p.MempoolSyncIntervalSeconds) || p.MaxConcurrentTxRequests < 1 || !validSeconds(p.TransactionTimeoutSeconds) {
 		return fmt.Errorf("invalid P2P synchronization limits")
 	}
 	return nil
+}
+
+func validSeconds(n int) bool {
+	return n > 0 && int64(n) <= math.MaxInt64/int64(time.Second)
 }
 
 // ListenIPs returns the ordered listen policy. An empty address selects
