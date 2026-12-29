@@ -78,9 +78,9 @@ locally mined block. Other queued blocks also consume this budget.
 | `P2P_LISTEN_ADDRESS` | Empty | Literal IPv4 or IPv6 address. Empty selects both families, with optional IPv6. |
 | `P2P_LOCAL_ONLY` | false | Restricts P2P to loopback. Testnet only. |
 | `P2P_PORT` | 28444 | TCP and UDP port |
-| `P2P_MEMORY_MIB` | 768 | Memory for transfers and block reconstruction. Minimum 272. |
-| `P2P_UPLOAD_MIB_PER_SECOND` | 0 | Upload limit. 0 disables it. |
-| `P2P_DOWNLOAD_MIB_PER_SECOND` | 0 | Download limit. 0 disables it. |
+| `P2P_MEMORY_MIB` | 1024 | Transfer and reconstruction budget in MiB, including block snapshots and decoded data. Minimum 818 on linux/amd64. |
+| `P2P_UPLOAD_MIB_PER_SECOND` | 0 | Direct request and response upload limit in MiB/s. 0 disables it. |
+| `P2P_DOWNLOAD_MIB_PER_SECOND` | 0 | Direct request and response download limit in MiB/s. 0 disables it. |
 | `P2P_MAX_PEERS` | 64 | Total connections |
 | `P2P_MAX_INBOUND` | 48 | Inbound connections |
 | `P2P_MAX_OUTBOUND` | 16 | Outbound connections |
@@ -94,7 +94,7 @@ locally mined block. Other queued blocks also consume this budget.
 | `P2P_MAX_PENDING_HEADERS` | 5000 | Pending headers |
 | `P2P_MAX_REQUEST_RETRIES` | 3 | Retries after the initial request |
 | `P2P_HEADERS_TIMEOUT_SECONDS` | 15 | Header request timeout |
-| `P2P_BLOCK_DOWNLOAD_IDLE_TIMEOUT_SECONDS` | 30 | Maximum time without receiving data |
+| `P2P_BLOCK_DOWNLOAD_IDLE_TIMEOUT_SECONDS` | 30 | Full block progress window (8 KiB/s) and per-chunk write timeout |
 | `P2P_BLOCK_DOWNLOAD_TIMEOUT_SECONDS` | 600 | Complete block timeout. Not lower than the idle timeout. |
 | `P2P_MEMPOOL_SYNC` | true | Mempool synchronization |
 | `P2P_MEMPOOL_SYNC_PEERS` | 3 | Peers per mempool synchronization |
@@ -108,6 +108,36 @@ locally mined block. Other queued blocks also consume this budget.
 
 `Config.ReconstructionTimeout` has no key. The node sets it only for
 experimental testnet rules.
+
+## P2P resource settings
+
+`GALBEN_P2P_MEMORY_MIB` defaults to 1024 MiB. The minimum is
+`MinTransferMiB` (818 MiB on linux/amd64). Increase older explicit settings
+below this minimum before starting the node. The default reserves no
+memory up front. The budget controls admission of simultaneous operations.
+
+A full download charges the wire buffer, the private snapshot, the decoded
+block, transaction interfaces, concrete transaction layouts and batch
+recipients. The estimate uses serialized sizes plus Go layout overhead.
+The minimum allows one maximum block, a compact announcement and 64 KiB
+of headroom. If the extra reservation fails, the service releases the
+wire permit and reports local contention without charging the peer.
+The permits remain held through synchronous consumption. Allocator
+rounding, temporary validation work, ledger state, libp2p buffers and
+the pending queue fall outside this estimate. RSS may exceed this value.
+
+`GALBEN_P2P_UPLOAD_MIB_PER_SECOND` and `GALBEN_P2P_DOWNLOAD_MIB_PER_SECOND`
+limit direct Galben requests and responses in each direction. Zero disables
+that limiter. GossipSub, DHT, mDNS, ping and transport overhead are excluded.
+Concurrent transaction page downloads share up to eight slots, one per
+configured MiB/s, with eight slots when unlimited. Other concurrent traffic
+and the remote upload rate can still affect the five-second page deadline.
+
+`GALBEN_P2P_BLOCK_DOWNLOAD_IDLE_TIMEOUT_SECONDS` applies only to full block
+responses. The receiver requires 8 KiB/s over each progress window, excluding
+local rate-limiter waits. A short final segment can finish within the window.
+The sender applies the same duration to each write of up to 8 KiB.
+Global deadlines remain in force.
 
 ## Requirements
 

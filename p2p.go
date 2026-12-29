@@ -6,11 +6,36 @@ import (
 	"net/netip"
 	"strconv"
 	"time"
+	"unsafe"
 
 	"galben.org/node/internal/block"
 	"galben.org/node/internal/p2p"
 	"galben.org/node/internal/protocol"
+	"galben.org/node/internal/transaction"
 )
+
+// The wire length already accounts for fixed fields and recipient bytes.
+// Add Go layout overhead, interface slots and the frame's fixed storage.
+const (
+	entryOverhead = int(unsafe.Sizeof(transaction.Transaction(nil))) + max(
+		int(unsafe.Sizeof(transaction.Transfer{}))-transaction.TransferSize,
+		int(unsafe.Sizeof(transaction.FeePayment{}))-transaction.RewardPaymentSize,
+		int(unsafe.Sizeof(transaction.BlockSubsidy{}))-transaction.RewardPaymentSize,
+		int(unsafe.Sizeof(transaction.StakeDeposit{}))-transaction.StakeDepositSize,
+		int(unsafe.Sizeof(transaction.GenesisIssuance{}))-transaction.GenesisIssuanceSize,
+		int(unsafe.Sizeof(transaction.GenesisWithdrawal{}))-transaction.GenesisWithdrawalSize,
+		int(unsafe.Sizeof(transaction.BatchTransfer{}))-transaction.BatchTransferBaseSize+
+			transaction.MaxRecipientsPerTransaction*(int(unsafe.Sizeof(transaction.Recipient{}))-transaction.RecipientSize))
+	frameOverhead    = int(unsafe.Sizeof(block.Block{})) + int(unsafe.Sizeof([]byte(nil))) - block.FixedSize
+	maxDownloadBytes = 3*block.MaxBlockSize + frameOverhead + block.MaxTransactionsPerBlock*entryOverhead
+	MinTransferMiB   = (maxDownloadBytes + p2p.MaxGossipPayloadSize + 65536 + MiB - 1) / MiB
+)
+
+// BlockDecodeBytes covers the private snapshot and decoded representation.
+// The original wire buffer has a separate transport permit.
+func BlockDecodeBytes(size, count int) int {
+	return 2*size + frameOverhead + count*entryOverhead
+}
 
 type P2P struct {
 	ListenAddress                   string
@@ -45,7 +70,7 @@ func loadP2P(get func(string, string) string, count func(string, uint64) int) (P
 	p := P2P{
 		ListenAddress:                   get("P2P_LISTEN_ADDRESS", ""),
 		Port:                            count("P2P_PORT", p2p.DefaultPort),
-		MemoryMiB:                       count("P2P_MEMORY_MIB", 768),
+		MemoryMiB:                       count("P2P_MEMORY_MIB", 1024),
 		UploadMiBPerSecond:              count("P2P_UPLOAD_MIB_PER_SECOND", 0),
 		DownloadMiBPerSecond:            count("P2P_DOWNLOAD_MIB_PER_SECOND", 0),
 		MaxPeers:                        count("P2P_MAX_PEERS", 64),
@@ -83,7 +108,10 @@ func (p P2P) Validate() error {
 	if _, err := p.ListenIPs(); err != nil {
 		return err
 	}
-	if p.Port < 1 || p.Port > 65535 || p.MemoryMiB < (block.MaxBlockSize+MiB-1)/MiB || int64(p.MemoryMiB) > math.MaxInt64/MiB || p.UploadMiBPerSecond > math.MaxInt/MiB || p.DownloadMiBPerSecond > math.MaxInt/MiB || p.UploadMiBPerSecond < 0 || p.DownloadMiBPerSecond < 0 {
+	if p.MemoryMiB < MinTransferMiB {
+		return fmt.Errorf("GALBEN_P2P_MEMORY_MIB must be at least %d MiB for full block downloads", MinTransferMiB)
+	}
+	if p.Port < 1 || p.Port > 65535 || int64(p.MemoryMiB) > math.MaxInt64/MiB || p.UploadMiBPerSecond > math.MaxInt/MiB || p.DownloadMiBPerSecond > math.MaxInt/MiB || p.UploadMiBPerSecond < 0 || p.DownloadMiBPerSecond < 0 {
 		return fmt.Errorf("invalid P2P port or transfer budget")
 	}
 	if p.MaxPeers < 1 || p.MaxPeers > 65535 || p.MaxInbound < 0 || p.MaxInbound > p.MaxPeers || p.MinOutbound < 1 || p.MaxOutbound < p.MinOutbound || p.MaxOutbound > p.MaxPeers || p.MaxInbound+p.MinOutbound > p.MaxPeers || p.MaxPeersPerIP < 1 || p.MaxOutboundPeersPerIPv4Subnet < 1 || p.MaxOutboundPeersPerIPv6Subnet < 1 || p.MaxKnownPeers < 1 {
