@@ -20,7 +20,7 @@ const (
 	GiB                              = 1 << 30
 	MinimumPruneGiB                  = 5
 	MaxAlternativeBranchDepth        = 4
-	PendingFundingPercent            = 100
+	PendingFundingPercent            = 10
 	GenesisWithdrawalReservedPercent = 1
 	PruneTargetPercent               = 90
 	MaxBlockFileSize                 = 512 * MiB
