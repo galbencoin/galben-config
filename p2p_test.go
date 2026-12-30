@@ -5,8 +5,12 @@ import (
 	"strconv"
 	"testing"
 	"time"
+	"unsafe"
 
+	"galben.org/node/internal/block"
+	"galben.org/node/internal/p2p"
 	"galben.org/node/internal/protocol"
+	"galben.org/node/internal/transaction"
 )
 
 func TestNetworkOverrides(t *testing.T) {
@@ -271,5 +275,63 @@ func TestP2PDurationOverflow(t *testing.T) {
 	p.MemoryMiB = int(maxMiB + 1)
 	if p.Validate() == nil {
 		t.Fatal("memory overflow accepted")
+	}
+}
+
+// One is the smallest useful value of every count.
+func TestSmallestP2PSettings(t *testing.T) {
+	c, err := Load(map[string]string{"GALBEN_DATA_DIR": t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := P2P{
+		Port: 1, MemoryMiB: MinTransferMiB, MaxPeers: 1, MaxOutbound: 1, MinOutbound: 1,
+		MaxPeersPerIP: 1, MaxOutboundPeersPerIPv4Subnet: 1, MaxOutboundPeersPerIPv6Subnet: 1, MaxKnownPeers: 1,
+		MaxSyncPeers: 1, MaxConcurrentBlockDownloads: 1, MaxPendingHeaders: 1, MempoolSyncPeers: 1, MaxConcurrentTxRequests: 1,
+		HeadersTimeoutSeconds: 1, BlockDownloadIdleTimeoutSeconds: 1, BlockDownloadTimeoutSeconds: 1,
+		MempoolSyncIntervalSeconds: 1, TransactionTimeoutSeconds: 1,
+	}
+	c.P2P = p
+	c.Validation.MaxConcurrentBlockValidations, c.Validation.MaxPendingBlocks = 1, 1
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	p.MaxPeers, p.MaxOutbound = 65535, 65535
+	if err := p.Validate(); err != nil {
+		t.Fatal("largest peer count", err)
+	}
+	p.ListenAddress = "localhost"
+	if p.Validate() == nil {
+		t.Fatal("invalid listen address accepted")
+	}
+}
+
+// The budget must cover the copies of the largest block of each type.
+func TestDecodeEstimate(t *testing.T) {
+	const slot = int(unsafe.Sizeof(transaction.Transaction(nil)))
+	for _, tc := range []struct {
+		name          string
+		wire, decoded int
+	}{
+		{"transfer", transaction.TransferSize, int(unsafe.Sizeof(transaction.Transfer{}))},
+		{"stake", transaction.StakeDepositSize, int(unsafe.Sizeof(transaction.StakeDeposit{}))},
+		{"withdrawal", transaction.GenesisWithdrawalSize, int(unsafe.Sizeof(transaction.GenesisWithdrawal{}))},
+		{"batch", transaction.BatchTransferBaseSize + 100*transaction.RecipientSize, int(unsafe.Sizeof(transaction.BatchTransfer{})) + 100*int(unsafe.Sizeof(transaction.Recipient{}))},
+	} {
+		for _, count := range []int{1, block.MaxTransactionsPerBlock} {
+			size := block.FixedSize + count*tc.wire
+			// The private snapshot plus the decoded block.
+			want := size + int(unsafe.Sizeof(block.Block{})) + count*(slot+tc.decoded)
+			got := BlockDecodeBytes(size, count)
+			if got < want || got > want+1024+count*1024 {
+				t.Fatal(tc.name, count, got, want)
+			}
+			if total := size + got + p2p.MaxGossipPayloadSize + 65536; total > MinTransferMiB*MiB {
+				t.Fatal("minimum budget cannot hold a full block", tc.name, count, total)
+			}
+		}
+	}
+	if full := block.MaxBlockSize + BlockDecodeBytes(block.MaxBlockSize, block.MaxTransactionsPerBlock) + p2p.MaxGossipPayloadSize + 65536; full > MinTransferMiB*MiB || full <= (MinTransferMiB-1)*MiB {
+		t.Fatal("minimum budget", full, MinTransferMiB)
 	}
 }

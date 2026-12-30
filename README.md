@@ -103,6 +103,7 @@ locally mined block. Other queued blocks also consume this budget.
 | `P2P_TRANSACTION_TIMEOUT_SECONDS` | 10 | Transaction request timeout |
 
 - The sum of `P2P_MAX_INBOUND` and `P2P_MIN_OUTBOUND` cannot exceed `P2P_MAX_PEERS`.
+- libp2p also limits connections by IPv6 /56 and /48. See the [transport limits](../galben-p2p-transport/README.md#connection-limits).
 - An explicit listen address must be available when the node starts. Local-only mode accepts only literal loopback addresses.
 - On 32-bit systems the maximum retry count is 2147483646. On 64-bit systems `Load` accepts up to 2147483647.
 
