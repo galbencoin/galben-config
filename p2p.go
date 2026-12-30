@@ -37,6 +37,8 @@ func BlockDecodeBytes(size, count int) int {
 	return 2*size + frameOverhead + count*entryOverhead
 }
 
+// P2P holds the network limits and timeouts of the node. The README describes
+// the key and the default value of each field.
 type P2P struct {
 	ListenAddress                   string
 	LocalOnly                       bool
@@ -66,6 +68,7 @@ type P2P struct {
 	MempoolSync                     bool
 }
 
+// loadP2P reads the P2P settings with the helpers of Load.
 func loadP2P(get func(string, string) string, count func(string, uint64) int) (P2P, error) {
 	p := P2P{
 		ListenAddress:                   get("P2P_LISTEN_ADDRESS", ""),
@@ -104,6 +107,9 @@ func loadP2P(get func(string, string) string, count func(string, uint64) int) (P
 	}
 	return p, nil
 }
+
+// Validate checks the ranges and the relations between limits. Reserved
+// outbound connections must fit next to the inbound ones.
 func (p P2P) Validate() error {
 	if _, err := p.ListenIPs(); err != nil {
 		return err
@@ -127,6 +133,7 @@ func (p P2P) Validate() error {
 	return nil
 }
 
+// validSeconds rejects values that would overflow time.Duration.
 func validSeconds(n int) bool {
 	return n > 0 && int64(n) <= math.MaxInt64/int64(time.Second)
 }
@@ -144,6 +151,7 @@ func (p P2P) ListenIPs() ([]netip.Addr, error) {
 		return []netip.Addr{netip.IPv4Unspecified(), netip.IPv6Unspecified()}, nil
 	}
 	ip, err := netip.ParseAddr(p.ListenAddress)
+	// Reject IPv4-mapped addresses, since they would hide the real family.
 	if err != nil || ip.Zone() != "" || ip.Is4In6() || ip.IsMulticast() {
 		return nil, fmt.Errorf("P2P listen address must be an unscoped IPv4 or IPv6 literal")
 	}

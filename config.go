@@ -15,6 +15,7 @@ import (
 	"galben.org/node/internal/validation"
 )
 
+// Units and local limits. None of them affect consensus.
 const (
 	MiB                              = 1 << 20
 	GiB                              = 1 << 30
@@ -27,6 +28,7 @@ const (
 	MaxUndoFileSize                  = 512 * MiB
 )
 
+// Config holds the resolved local settings of one node.
 type Config struct {
 	P2P                                              P2P
 	DataDir                                          string
@@ -40,6 +42,7 @@ type Config struct {
 // ErrDefaultDir indicates that the caller must supply a data directory.
 var ErrDefaultDir = errors.New("cannot determine default data directory")
 
+// defaultDir returns the usual application data directory of the platform.
 func defaultDir() (string, error) {
 	if runtime.GOOS == "windows" {
 		if base := os.Getenv("LOCALAPPDATA"); base != "" {
@@ -60,6 +63,8 @@ func defaultDir() (string, error) {
 	}
 }
 
+// Directory returns the data directory for a network. Each network has its
+// own subdirectory, so both can share the same base.
 func (c Config) Directory(mode protocol.NetworkMode) string {
 	name := "testnet"
 	if mode == protocol.ProductionNetwork {
@@ -73,6 +78,8 @@ func (c Config) Directory(mode protocol.NetworkMode) string {
 // On ErrDefaultDir the other settings are valid. Set DataDir and call
 // Validate before using the configuration.
 func Load(overrides map[string]string) (Config, error) {
+	// The helpers below keep the first error, so all the values can be read
+	// before checking it.
 	get := func(key, def string) string {
 		key = "GALBEN_" + key
 		if s, ok := overrides[key]; ok {
@@ -84,6 +91,7 @@ func Load(overrides map[string]string) (Config, error) {
 	var err error
 	c.DataDir = get("DATA_DIR", "")
 	num := func(k string, d uint64) uint64 {
+		// Limit the value to 63 bits so that it also fits in signed integers.
 		n, e := strconv.ParseUint(get(k, strconv.FormatUint(d, 10)), 10, 63)
 		if e != nil && err == nil {
 			err = fmt.Errorf("GALBEN_%s: %w", k, e)
@@ -137,6 +145,7 @@ func Load(overrides map[string]string) (Config, error) {
 		return c, parseErr
 	}
 	c.P2P = p
+	// Zero keeps the default, which depends on the number of CPUs.
 	if n := count("SIGNATURE_WORKERS", 0); n != 0 {
 		c.Validation.MaxSignatureWorkers = n
 	}
@@ -146,6 +155,8 @@ func Load(overrides map[string]string) (Config, error) {
 	if err := c.validateSettings(); err != nil {
 		return c, err
 	}
+	// Resolve the directory last, so that ErrDefaultDir comes with valid
+	// settings.
 	if c.DataDir == "" {
 		c.DataDir, err = defaultDir()
 		if err != nil {
@@ -155,6 +166,7 @@ func Load(overrides map[string]string) (Config, error) {
 	return c, nil
 }
 
+// Validate checks a configuration that was built or modified by the caller.
 func (c Config) Validate() error {
 	if c.DataDir == "" {
 		return fmt.Errorf("GALBEN_DATA_DIR must not be empty")
@@ -162,10 +174,12 @@ func (c Config) Validate() error {
 	return c.validateSettings()
 }
 
+// validateSettings checks everything except the data directory.
 func (c Config) validateSettings() error {
 	if c.ReconstructionTimeout != 0 && (protocol.CompiledNetworkMode != protocol.TestNetwork || c.ReconstructionTimeout < time.Second) {
 		return fmt.Errorf("invalid testnet reconstruction timeout")
 	}
+	// A zero P2P value means that networking has not been configured.
 	if c.P2P != (P2P{}) {
 		if err := c.P2P.Validate(); err != nil {
 			return err
@@ -192,6 +206,7 @@ func (c Config) validateSettings() error {
 	case c.Validation.MaxPendingBlocksMemory == 0:
 		return fmt.Errorf("GALBEN_MAX_PENDING_MEMORY_MIB must be positive")
 	}
+	// The validator applies its own checks to the limits.
 	_, err := validation.New(c.Validation)
 	return err
 }

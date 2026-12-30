@@ -1,3 +1,6 @@
+// Defaults, explicit overrides and data directories. The environment must be
+// ignored.
+
 package config
 
 import (

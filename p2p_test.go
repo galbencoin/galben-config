@@ -1,3 +1,5 @@
+// Network settings, listen policy and memory estimates.
+
 package config
 
 import (

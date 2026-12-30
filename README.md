@@ -140,10 +140,74 @@ local rate-limiter waits. A short final segment can finish within the window.
 The sender applies the same duration to each write of up to 8 KiB.
 Global deadlines remain in force.
 
+## Flow
+
+```text
+command-line flags -> galben-daemon -> map of GALBEN_* keys
+  -> Load       parse values, apply defaults, check ranges
+  -> Config     DataDir, storage, validation, mining and P2P settings
+  -> Directory  DataDir/mainnet or DataDir/testnet
+```
+
+## Ports and adapters
+
+The module has no interfaces. `Config` is a value that the node passes to its components.
+
+| Module | Relation |
+| --- | --- |
+| `galben-node` | Calls `Load` and distributes the result |
+| `galben-storage-disk`, `galben-storage-blockfile` | Directory, cache, pruning and free space settings |
+| `galben-ledger`, `galben-mempool`, `galben-mining` | Memory limits and shares reserved for some transactions |
+| `galben-p2p-peers`, `galben-p2p-transport`, `galben-p2p-service` | `P2P` settings and `BlockDecodeBytes` |
+| `galben-validation` | Imported to reuse its `Limits` and their checks |
+
+The network port is the only one configured here: `GALBEN_P2P_PORT`, 28444 by default, for TCP and UDP. The RPC socket belongs to `galben-daemon`.
+
+## Example
+
+Save this as `example_test.go` in this directory and run `go test -run Example`.
+
+```go
+package config_test
+
+import (
+	"fmt"
+
+	"galben.org/node/internal/config"
+	"galben.org/node/internal/protocol"
+)
+
+func Example() {
+	cfg, err := config.Load(map[string]string{
+		"GALBEN_DATA_DIR":  "data",
+		"GALBEN_PRUNE_GIB": "20",
+	})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(cfg.Directory(protocol.TestNetwork), cfg.PruneGiB, cfg.P2P.Port)
+
+	_, err = config.Load(map[string]string{"GALBEN_DATA_DIR": "data", "GALBEN_PRUNE_GIB": "2"})
+	fmt.Println(err)
+	// Output:
+	// data/testnet 20 28444
+	// GALBEN_PRUNE_GIB must be 0 or at least 5
+}
+```
+
 ## Requirements
 
 - Go 1.27.4 or later, as specified in `go.mod`.
 - The Galben module versions pinned in `go.mod`, from the module cache or a configured proxy. To work on several modules together, add their sibling checkouts to a local Go workspace.
+
+## Build
+
+This is a library, so `go build` only checks that it compiles. Build it once for each profile:
+
+```sh
+go build ./...
+go build -tags=testnet ./...
+```
 
 ## Testing
 
