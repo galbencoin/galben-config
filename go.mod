@@ -10,7 +10,7 @@ require (
 	galben.org/node/internal/poas/asr v1.0.1-0.20261231110254-32e85bacf5c8 // indirect
 	galben.org/node/internal/poas/pos v1.0.1-0.20261231110128-bfffc92498e7 // indirect
 	galben.org/node/internal/poas/pow v1.0.1-0.20261231110121-4976bda9fba9 // indirect
-	galben.org/node/internal/state v1.0.1-0.20261231202316-759ca82b29b4 // indirect
+	galben.org/node/internal/state v1.0.1-0.20261231221334-0685ed7be8ac // indirect
 	galben.org/node/internal/storage v1.0.1-0.20261231175044-2603dbf404f4 // indirect
 	galben.org/node/internal/storage/memory v1.0.1-0.20261231202128-ff2bad692fc3 // indirect
 	github.com/cloudflare/circl v1.6.5 // indirect
@@ -22,5 +22,5 @@ require (
 	galben.org/node/internal/p2p v1.0.1-0.20261231110345-68d94df1f7ae
 	galben.org/node/internal/protocol v1.0.1-0.20261231110221-a9b93eb49032
 	galben.org/node/internal/transaction v1.0.1-0.20261231110247-a8a1b8781993
-	galben.org/node/internal/validation v1.0.1-0.20261231202416-145b8a4b279f
+	galben.org/node/internal/validation v1.0.1-0.20261231221853-fcb0ac154890
 )
