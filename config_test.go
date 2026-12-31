@@ -1,10 +1,10 @@
-// Defaults, explicit overrides and data directories. The environment must be
-// ignored.
+// Defaults, limits and data directories. The environment must be ignored.
 
 package config
 
 import (
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -31,67 +31,88 @@ func setTestHome(t *testing.T) string {
 	return dir
 }
 
+// testSettings returns the defaults with a temporary data directory.
+func testSettings(t *testing.T) Settings {
+	t.Helper()
+	s, err := Defaults()
+	if err != nil && !errors.Is(err, ErrDefaultDir) {
+		t.Fatal(err)
+	}
+	s.DataDir = t.TempDir()
+	return s
+}
+
 func TestLocalOptions(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("GALBEN_DATA_DIR", "ignored")
-	t.Setenv("GALBEN_PRUNE_GIB", "invalid")
-	t.Setenv("GALBEN_SIGNATURE_WORKERS", "invalid")
-	c, err := Load(map[string]string{"GALBEN_DATA_DIR": dir, "GALBEN_PRUNE_GIB": "5", "GALBEN_SIGNATURE_WORKERS": "3"})
-	if err != nil || c.DataDir != dir || c.PruneGiB != 5 || c.Validation.MaxSignatureWorkers != 3 || c.MiningRefresh != 10*time.Second || c.MempoolMiB != 256 {
+	s := testSettings(t)
+	s.PruneGiB, s.Validation.SignatureWorkers = 5, 3
+	c, err := s.Resolve()
+	if err != nil || c.DataDir != s.DataDir || c.PruneGiB != 5 || c.Validation.MaxSignatureWorkers != 3 || c.MiningRefresh != 10*time.Second || c.MempoolMiB != 256 {
 		t.Fatal(c, err)
 	}
-	c, err = Load(map[string]string{"GALBEN_DATA_DIR": dir, "GALBEN_PRUNE_GIB": "0", "GALBEN_SIGNATURE_WORKERS": "0"})
+	s.PruneGiB, s.Validation.SignatureWorkers = 0, 0
+	c, err = s.Resolve()
 	if err != nil || c.PruneGiB != 0 || c.Validation.MaxSignatureWorkers != runtime.GOMAXPROCS(0) {
 		t.Fatal(c, err)
 	}
-	for _, value := range []string{"-1", "1", "2", "3", "4", "5.5", "on", "18446744073709551615"} {
-		if _, err = Load(map[string]string{"GALBEN_DATA_DIR": dir, "GALBEN_PRUNE_GIB": value}); err == nil || !strings.Contains(err.Error(), "GALBEN_PRUNE_GIB") {
-			t.Fatal(value)
+	for _, value := range []uint64{1, 2, 3, 4, math.MaxUint64} {
+		s.PruneGiB = value
+		if _, err = s.Resolve(); err == nil || !strings.Contains(err.Error(), "PruneGiB") {
+			t.Fatal(value, err)
 		}
+	}
+}
+
+// Every setting must reach the resolved configuration.
+func TestResolveConversion(t *testing.T) {
+	s := testSettings(t)
+	want, err := s.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.PruneGiB, s.MempoolMiB, s.DBCacheMiB, s.MinFreeDiskGiB = 5, 123, 43, 0
+	s.TxIndex, s.AddressIndex = true, true
+	s.MiningRefreshSeconds = 23
+	s.Validation = ValidationSettings{MaxConcurrentBlockValidations: 3, MaxPendingBlocks: 37, MaxPendingMemoryMiB: 99, SignatureWorkers: 4}
+	s.P2P.Port, s.P2P.ListenAddress = 28445, "127.0.0.1"
+	want.PruneGiB, want.MempoolMiB, want.DBCacheMiB, want.MinFreeDiskGiB = 5, 123, 43, 0
+	want.TxIndex, want.AddressIndex = true, true
+	want.MiningRefresh = 23 * time.Second
+	want.Validation.MaxConcurrentBlockValidations = 3
+	want.Validation.MaxPendingBlocks = 37
+	want.Validation.MaxPendingBlocksMemory = 99 * MiB
+	want.Validation.MaxSignatureWorkers = 4
+	want.P2P = s.P2P
+	if got, err := s.Resolve(); err != nil || got != want {
+		t.Fatal(got, want, err)
+	}
+	if s.Validate() != nil {
+		t.Fatal("valid settings rejected")
 	}
 }
 
 func TestLocalEnvironmentIgnored(t *testing.T) {
 	setTestHome(t)
-	want, err := Load(nil)
+	want, err := Defaults()
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir, err := defaultDir()
-	if err != nil || want.DataDir != dir || want.PruneGiB != 0 || want.Validation.MaxSignatureWorkers != runtime.GOMAXPROCS(0) {
+	if err != nil || want.DataDir != dir || want.PruneGiB != 0 || want.Validation.SignatureWorkers != 0 {
 		t.Fatal(want, err)
 	}
-	values := map[string]string{
-		"GALBEN_DATA_DIR":                   t.TempDir(),
-		"GALBEN_PRUNE_GIB":                  "5",
-		"GALBEN_MEMPOOL_MIB":                "128",
-		"GALBEN_DB_CACHE_MIB":               "64",
-		"GALBEN_MIN_FREE_DISK_GIB":          "0",
-		"GALBEN_TX_INDEX":                   "true",
-		"GALBEN_ADDRESS_INDEX":              "true",
-		"GALBEN_MINING_REFRESH_SECONDS":     "20",
-		"GALBEN_MAX_CONCURRENT_VALIDATIONS": "3",
-		"GALBEN_MAX_PENDING_BLOCKS":         "64",
-		"GALBEN_MAX_PENDING_MEMORY_MIB":     "256",
-		"GALBEN_SIGNATURE_WORKERS":          "3",
-	}
-	for k, v := range values {
-		t.Setenv(k, v)
-	}
-	if c, err := Load(nil); err != nil || c != want {
-		t.Fatal(c, err)
-	}
-	for k := range values {
-		t.Setenv(k, "invalid")
-	}
-	if c, err := Load(nil); err != nil || c != want {
-		t.Fatal(c, err)
+	for _, value := range []string{"5", "invalid"} {
+		for _, k := range []string{"DATA_DIR", "PRUNE_GIB", "TX_INDEX", "SIGNATURE_WORKERS", "P2P_PORT", "P2P_LOCAL_ONLY"} {
+			t.Setenv("GALBEN_"+k, value)
+		}
+		if s, err := Defaults(); err != nil || s != want {
+			t.Fatal(s, err)
+		}
 	}
 }
 
 func TestDotEnvIgnored(t *testing.T) {
 	setTestHome(t)
-	want, err := Load(nil)
+	want, err := Defaults()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,14 +120,8 @@ func TestDotEnvIgnored(t *testing.T) {
 	if err := os.WriteFile(".env", []byte("GALBEN_PRUNE_GIB=5\nGALBEN_P2P_PORT=invalid\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := Load(nil); err != nil || c != want {
+	if c, err := Defaults(); err != nil || c != want {
 		t.Fatal(c, err)
-	}
-}
-
-func TestLegacyOptionsIgnored(t *testing.T) {
-	if _, err := Load(map[string]string{"GALBEN_DATA_DIR": t.TempDir(), "GALBEN_SNAPSHOT_INTERVAL": "obsolete", "GALBEN_SNAPSHOT_COUNT": "obsolete"}); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -120,9 +135,13 @@ func TestDefaultDirectories(t *testing.T) {
 	case "darwin":
 		want = filepath.Join(home, "Library", "Application Support", "Galben")
 	}
-	c, err := Load(nil)
-	if err != nil || c.DataDir != want {
-		t.Fatal(c.DataDir, want, err)
+	s, err := Defaults()
+	if err != nil || s.DataDir != want {
+		t.Fatal(s.DataDir, want, err)
+	}
+	c, err := s.Resolve()
+	if err != nil {
+		t.Fatal(err)
 	}
 	if c.Directory(protocol.ProductionNetwork) != filepath.Join(want, "mainnet") || c.Directory(protocol.TestNetwork) != filepath.Join(want, "testnet") {
 		t.Fatal(c.DataDir)
@@ -140,32 +159,29 @@ func TestMissingHome(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux home directory lookup")
 	}
+	want, err := Defaults()
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", "")
-	dir := t.TempDir()
-	explicit, err := Load(map[string]string{"GALBEN_DATA_DIR": dir})
-	if err != nil || explicit.DataDir != dir {
-		t.Fatal(explicit, err)
+	s, err := Defaults()
+	if !errors.Is(err, ErrDefaultDir) || s.DataDir != "" || s.Validate() == nil {
+		t.Fatal(s, err)
 	}
-	c, err := Load(nil)
-	if !errors.Is(err, ErrDefaultDir) || c.DataDir != "" || c.Validate() == nil {
-		t.Fatal(c, err)
-	}
-	c.DataDir = dir
-	if c != explicit || c.Validate() != nil {
-		t.Fatal(c, explicit)
-	}
-	if _, err := Load(map[string]string{"GALBEN_DB_CACHE_MIB": "0"}); err == nil || errors.Is(err, ErrDefaultDir) {
-		t.Fatal("missing home masked an invalid setting", err)
+	s.DataDir = t.TempDir()
+	want.DataDir = s.DataDir
+	if s != want || s.Validate() != nil {
+		t.Fatal(s, want)
 	}
 }
 
 func TestLocalDefaultsAndLimits(t *testing.T) {
-	dir := t.TempDir()
-	c, err := Load(map[string]string{"GALBEN_DATA_DIR": dir})
+	s := testSettings(t)
+	c, err := s.Resolve()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Config{DataDir: dir, P2P: c.P2P, MempoolMiB: 256, DBCacheMiB: 128, MinFreeDiskGiB: 2, MiningRefresh: 10 * time.Second, Validation: validation.DefaultLimits()}
+	want := Config{DataDir: s.DataDir, P2P: s.P2P, MempoolMiB: 256, DBCacheMiB: 128, MinFreeDiskGiB: 2, MiningRefresh: 10 * time.Second, Validation: validation.DefaultLimits()}
 	if c != want {
 		t.Fatal(c, want)
 	}
@@ -177,59 +193,50 @@ func TestLocalDefaultsAndLimits(t *testing.T) {
 			t.Fatal(d)
 		}
 	}
+	type settings = *Settings
 	for _, tc := range []struct {
-		key   string
-		value string
+		name  string
+		value uint64
+		set   func(settings, uint64)
 		valid bool
 	}{
-		{"MIN_FREE_DISK_GIB", "8589934591", true},
-		{"MIN_FREE_DISK_GIB", "8589934592", false},
-		{"PRUNE_GIB", "8589934591", true},
-		{"PRUNE_GIB", "8589934592", false},
-		{"MEMPOOL_MIB", "0", false},
-		{"MEMPOOL_MIB", "8796093022207", true},
-		{"MEMPOOL_MIB", "8796093022208", false},
-		{"DB_CACHE_MIB", "0", false},
-		{"DB_CACHE_MIB", "8796093022207", true},
-		{"DB_CACHE_MIB", "8796093022208", false},
-		{"MINING_REFRESH_SECONDS", "0", false},
-		{"MINING_REFRESH_SECONDS", "9223372036", true},
-		{"MINING_REFRESH_SECONDS", "9223372037", false},
-		{"MAX_CONCURRENT_VALIDATIONS", "0", false},
-		{"MAX_PENDING_BLOCKS", "0", false},
-		{"MAX_PENDING_BLOCKS", "2147483647", true},
-		{"MAX_PENDING_BLOCKS", "2147483648", false},
-		{"MAX_PENDING_MEMORY_MIB", "0", false},
-		{"MAX_PENDING_MEMORY_MIB", "99", true},
-		{"MAX_PENDING_MEMORY_MIB", "256", true},
-		{"MAX_PENDING_MEMORY_MIB", "272", true},
-		{"MAX_PENDING_MEMORY_MIB", "8796093022207", true},
-		{"MAX_PENDING_MEMORY_MIB", "8796093022208", false},
-		{"TX_INDEX", "invalid", false},
-		{"ADDRESS_INDEX", "invalid", false},
+		{"MinFreeDiskGiB", 8589934591, func(s settings, n uint64) { s.MinFreeDiskGiB = n }, true},
+		{"MinFreeDiskGiB", 8589934592, func(s settings, n uint64) { s.MinFreeDiskGiB = n }, false},
+		{"PruneGiB", 8589934591, func(s settings, n uint64) { s.PruneGiB = n }, true},
+		{"PruneGiB", 8589934592, func(s settings, n uint64) { s.PruneGiB = n }, false},
+		{"MempoolMiB", 0, func(s settings, n uint64) { s.MempoolMiB = n }, false},
+		{"MempoolMiB", 8796093022207, func(s settings, n uint64) { s.MempoolMiB = n }, true},
+		{"MempoolMiB", 8796093022208, func(s settings, n uint64) { s.MempoolMiB = n }, false},
+		{"DBCacheMiB", 0, func(s settings, n uint64) { s.DBCacheMiB = n }, false},
+		{"DBCacheMiB", 8796093022207, func(s settings, n uint64) { s.DBCacheMiB = n }, true},
+		{"DBCacheMiB", 8796093022208, func(s settings, n uint64) { s.DBCacheMiB = n }, false},
+		{"MiningRefreshSeconds", 0, func(s settings, n uint64) { s.MiningRefreshSeconds = n }, false},
+		{"MiningRefreshSeconds", 9223372036, func(s settings, n uint64) { s.MiningRefreshSeconds = n }, true},
+		{"MiningRefreshSeconds", 9223372037, func(s settings, n uint64) { s.MiningRefreshSeconds = n }, false},
+		{"MaxConcurrentBlockValidations", 0, func(s settings, n uint64) { s.Validation.MaxConcurrentBlockValidations = int(n) }, false},
+		{"MaxPendingBlocks", 0, func(s settings, n uint64) { s.Validation.MaxPendingBlocks = int(n) }, false},
+		{"MaxPendingBlocks", 2147483647, func(s settings, n uint64) { s.Validation.MaxPendingBlocks = int(n) }, true},
+		{"MaxPendingBlocks", 2147483648, func(s settings, n uint64) { s.Validation.MaxPendingBlocks = int(n) }, false},
+		{"MaxPendingMemoryMiB", 0, func(s settings, n uint64) { s.Validation.MaxPendingMemoryMiB = n }, false},
+		{"MaxPendingMemoryMiB", 99, func(s settings, n uint64) { s.Validation.MaxPendingMemoryMiB = n }, true},
+		{"MaxPendingMemoryMiB", 256, func(s settings, n uint64) { s.Validation.MaxPendingMemoryMiB = n }, true},
+		{"MaxPendingMemoryMiB", 272, func(s settings, n uint64) { s.Validation.MaxPendingMemoryMiB = n }, true},
+		{"MaxPendingMemoryMiB", 8796093022207, func(s settings, n uint64) { s.Validation.MaxPendingMemoryMiB = n }, true},
+		{"MaxPendingMemoryMiB", 8796093022208, func(s settings, n uint64) { s.Validation.MaxPendingMemoryMiB = n }, false},
 	} {
-		key := "GALBEN_" + tc.key
-		_, err := Load(map[string]string{"GALBEN_DATA_DIR": dir, key: tc.value})
-		if (err == nil) != tc.valid || err != nil && !strings.Contains(err.Error(), key) {
-			t.Fatal(tc, err)
+		next := s
+		tc.set(&next, tc.value)
+		_, err := next.Resolve()
+		if (err == nil) != tc.valid || err != nil && !strings.Contains(err.Error(), tc.name) {
+			t.Fatal(tc.name, tc.value, err)
 		}
+	}
+	s.Validation.SignatureWorkers = -1
+	if s.Validate() == nil {
+		t.Fatal("negative signature workers accepted")
 	}
 	c.DataDir = ""
 	if c.Validate() == nil {
 		t.Fatal("empty data directory accepted")
-	}
-}
-
-func TestFirstParseError(t *testing.T) {
-	for first, options := range map[string]map[string]string{
-		"GALBEN_PRUNE_GIB":          {"GALBEN_PRUNE_GIB": "invalid", "GALBEN_MINING_REFRESH_SECONDS": "9223372037"},
-		"GALBEN_MAX_PENDING_BLOCKS": {"GALBEN_MAX_PENDING_BLOCKS": "invalid", "GALBEN_MAX_PENDING_MEMORY_MIB": "8796093022208"},
-		"GALBEN_P2P_PORT":           {"GALBEN_P2P_PORT": "invalid", "GALBEN_P2P_MAX_PEERS": "2147483648", "GALBEN_P2P_LOCAL_ONLY": "invalid"},
-	} {
-		options["GALBEN_DATA_DIR"] = t.TempDir()
-		_, err := Load(options)
-		if err == nil || !strings.Contains(err.Error(), first) {
-			t.Fatal(options, err)
-		}
 	}
 }

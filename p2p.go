@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
-	"strconv"
 	"time"
 	"unsafe"
 
@@ -37,8 +36,8 @@ func BlockDecodeBytes(size, count int) int {
 	return 2*size + frameOverhead + count*entryOverhead
 }
 
-// P2P holds the network limits and timeouts of the node. The README describes
-// the key and the default value of each field.
+// P2P controls the transport, peer limits and synchronization budgets. The
+// README describes each field and its default value.
 type P2P struct {
 	ListenAddress                   string
 	LocalOnly                       bool
@@ -68,44 +67,33 @@ type P2P struct {
 	MempoolSync                     bool
 }
 
-// loadP2P reads the P2P settings with the helpers of Load.
-func loadP2P(get func(string, string) string, count func(string, uint64) int) (P2P, error) {
-	p := P2P{
-		ListenAddress:                   get("P2P_LISTEN_ADDRESS", ""),
-		Port:                            count("P2P_PORT", p2p.DefaultPort),
-		MemoryMiB:                       count("P2P_MEMORY_MIB", 1024),
-		UploadMiBPerSecond:              count("P2P_UPLOAD_MIB_PER_SECOND", 0),
-		DownloadMiBPerSecond:            count("P2P_DOWNLOAD_MIB_PER_SECOND", 0),
-		MaxPeers:                        count("P2P_MAX_PEERS", 64),
-		MaxInbound:                      count("P2P_MAX_INBOUND", 48),
-		MaxOutbound:                     count("P2P_MAX_OUTBOUND", 16),
-		MinOutbound:                     count("P2P_MIN_OUTBOUND", 8),
-		MaxPeersPerIP:                   count("P2P_MAX_PEERS_PER_IP", 2),
-		MaxOutboundPeersPerIPv4Subnet:   count("P2P_MAX_OUTBOUND_PEERS_PER_IPV4_SUBNET", 2),
-		MaxOutboundPeersPerIPv6Subnet:   count("P2P_MAX_OUTBOUND_PEERS_PER_IPV6_SUBNET", 2),
-		MaxKnownPeers:                   count("P2P_MAX_KNOWN_PEERS", 5000),
-		MaxSyncPeers:                    count("P2P_MAX_SYNC_PEERS", 4),
-		MaxConcurrentBlockDownloads:     count("P2P_MAX_CONCURRENT_BLOCK_DOWNLOADS", 2),
-		MaxPendingHeaders:               count("P2P_MAX_PENDING_HEADERS", 5000),
-		MaxRequestRetries:               count("P2P_MAX_REQUEST_RETRIES", 3),
-		HeadersTimeoutSeconds:           count("P2P_HEADERS_TIMEOUT_SECONDS", 15),
-		BlockDownloadIdleTimeoutSeconds: count("P2P_BLOCK_DOWNLOAD_IDLE_TIMEOUT_SECONDS", 30),
-		BlockDownloadTimeoutSeconds:     count("P2P_BLOCK_DOWNLOAD_TIMEOUT_SECONDS", 600),
-		MempoolSyncPeers:                count("P2P_MEMPOOL_SYNC_PEERS", 3),
-		MempoolSyncIntervalSeconds:      count("P2P_MEMPOOL_SYNC_INTERVAL_SECONDS", 900),
-		MaxConcurrentTxRequests:         count("P2P_MAX_CONCURRENT_TX_REQUESTS", 32),
-		TransactionTimeoutSeconds:       count("P2P_TRANSACTION_TIMEOUT_SECONDS", 10),
+// defaultP2P returns the default network settings. The fields left out are
+// empty, false or unlimited.
+func defaultP2P() P2P {
+	return P2P{
+		Port:                            p2p.DefaultPort,
+		MemoryMiB:                       1024,
+		MaxPeers:                        64,
+		MaxInbound:                      48,
+		MaxOutbound:                     16,
+		MinOutbound:                     8,
+		MaxPeersPerIP:                   2,
+		MaxOutboundPeersPerIPv4Subnet:   2,
+		MaxOutboundPeersPerIPv6Subnet:   2,
+		MaxKnownPeers:                   5000,
+		MaxSyncPeers:                    4,
+		MaxConcurrentBlockDownloads:     2,
+		MaxPendingHeaders:               5000,
+		MaxRequestRetries:               3,
+		HeadersTimeoutSeconds:           15,
+		BlockDownloadIdleTimeoutSeconds: 30,
+		BlockDownloadTimeoutSeconds:     600,
+		MempoolSyncPeers:                3,
+		MempoolSyncIntervalSeconds:      900,
+		MaxConcurrentTxRequests:         32,
+		TransactionTimeoutSeconds:       10,
+		MempoolSync:                     true,
 	}
-	enabled, err := strconv.ParseBool(get("P2P_MEMPOOL_SYNC", "true"))
-	if err != nil {
-		return p, fmt.Errorf("GALBEN_P2P_MEMPOOL_SYNC: %w", err)
-	}
-	p.MempoolSync = enabled
-	p.LocalOnly, err = strconv.ParseBool(get("P2P_LOCAL_ONLY", "false"))
-	if err != nil {
-		return p, fmt.Errorf("GALBEN_P2P_LOCAL_ONLY: %w", err)
-	}
-	return p, nil
 }
 
 // Validate checks the ranges and the relations between limits. Reserved
@@ -115,7 +103,7 @@ func (p P2P) Validate() error {
 		return err
 	}
 	if p.MemoryMiB < MinTransferMiB {
-		return fmt.Errorf("GALBEN_P2P_MEMORY_MIB must be at least %d MiB for full block downloads", MinTransferMiB)
+		return fmt.Errorf("P2P.MemoryMiB must be at least %d MiB for full block downloads", MinTransferMiB)
 	}
 	if p.Port < 1 || p.Port > 65535 || int64(p.MemoryMiB) > math.MaxInt64/MiB || p.UploadMiBPerSecond > math.MaxInt/MiB || p.DownloadMiBPerSecond > math.MaxInt/MiB || p.UploadMiBPerSecond < 0 || p.DownloadMiBPerSecond < 0 {
 		return fmt.Errorf("invalid P2P port or transfer budget")
@@ -125,7 +113,7 @@ func (p P2P) Validate() error {
 	}
 	// The initial request and all retries must fit in an int.
 	if p.MaxRequestRetries < 0 || p.MaxRequestRetries == math.MaxInt {
-		return fmt.Errorf("GALBEN_P2P_MAX_REQUEST_RETRIES out of range")
+		return fmt.Errorf("P2P.MaxRequestRetries out of range")
 	}
 	if p.MaxSyncPeers < 1 || p.MaxConcurrentBlockDownloads < 1 || p.MaxPendingHeaders < 1 || !validSeconds(p.HeadersTimeoutSeconds) || !validSeconds(p.BlockDownloadIdleTimeoutSeconds) || !validSeconds(p.BlockDownloadTimeoutSeconds) || p.BlockDownloadTimeoutSeconds < p.BlockDownloadIdleTimeoutSeconds || p.MempoolSyncPeers < 1 || !validSeconds(p.MempoolSyncIntervalSeconds) || p.MaxConcurrentTxRequests < 1 || !validSeconds(p.TransactionTimeoutSeconds) {
 		return fmt.Errorf("invalid P2P synchronization limits")

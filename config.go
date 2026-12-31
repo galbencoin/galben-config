@@ -7,8 +7,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
-	"strconv"
 	"time"
 
 	"galben.org/node/internal/protocol"
@@ -27,6 +27,26 @@ const (
 	MaxBlockFileSize                 = 512 * MiB
 	MaxUndoFileSize                  = 512 * MiB
 )
+
+// Settings holds the local options in the units that the user writes. Obtain a
+// complete value with Defaults before changing fields.
+type Settings struct {
+	DataDir                                          string
+	PruneGiB, MempoolMiB, DBCacheMiB, MinFreeDiskGiB uint64
+	TxIndex, AddressIndex                            bool
+	MiningRefreshSeconds                             uint64
+	Validation                                       ValidationSettings
+	P2P                                              P2P
+}
+
+// ValidationSettings controls local block admission and signature verification.
+// SignatureWorkers is zero for automatic selection.
+type ValidationSettings struct {
+	MaxConcurrentBlockValidations int
+	MaxPendingBlocks              int
+	MaxPendingMemoryMiB           uint64
+	SignatureWorkers              int
+}
 
 // Config holds the resolved local settings of one node.
 type Config struct {
@@ -73,109 +93,95 @@ func (c Config) Directory(mode protocol.NetworkMode) string {
 	return filepath.Join(c.DataDir, name)
 }
 
-// Load resolves explicit GALBEN_* overrides, then defaults.
-// GALBEN_* environment variables are ignored.
-// On ErrDefaultDir the other settings are valid. Set DataDir and call
-// Validate before using the configuration.
-func Load(overrides map[string]string) (Config, error) {
-	// The helpers below keep the first error, so all the values can be read
-	// before checking it.
-	get := func(key, def string) string {
-		key = "GALBEN_" + key
-		if s, ok := overrides[key]; ok {
-			return s
-		}
-		return def
+// Defaults returns the default settings. GALBEN_* environment variables are
+// ignored. On ErrDefaultDir the other settings are valid. Set DataDir before
+// using them.
+func Defaults() (Settings, error) {
+	limits := validation.DefaultLimits()
+	s := Settings{
+		MempoolMiB:           256,
+		DBCacheMiB:           128,
+		MinFreeDiskGiB:       2,
+		MiningRefreshSeconds: 10,
+		Validation: ValidationSettings{
+			MaxConcurrentBlockValidations: limits.MaxConcurrentBlockValidations,
+			MaxPendingBlocks:              limits.MaxPendingBlocks,
+			MaxPendingMemoryMiB:           limits.MaxPendingBlocksMemory / MiB,
+		},
+		P2P: defaultP2P(),
 	}
-	var c Config
-	var err error
-	c.DataDir = get("DATA_DIR", "")
-	num := func(k string, d uint64) uint64 {
-		// Limit the value to 63 bits so that it also fits in signed integers.
-		n, e := strconv.ParseUint(get(k, strconv.FormatUint(d, 10)), 10, 63)
-		if e != nil && err == nil {
-			err = fmt.Errorf("GALBEN_%s: %w", k, e)
-		}
-		return n
-	}
-	flag := func(k string) bool {
-		v, e := strconv.ParseBool(get(k, "false"))
-		if e != nil && err == nil {
-			err = fmt.Errorf("GALBEN_%s: %w", k, e)
-		}
-		return v
-	}
-	c.PruneGiB = num("PRUNE_GIB", 0)
-	c.MempoolMiB = num("MEMPOOL_MIB", 256)
-	c.DBCacheMiB = num("DB_CACHE_MIB", 128)
-	c.MinFreeDiskGiB = num("MIN_FREE_DISK_GIB", 2)
-	c.TxIndex = flag("TX_INDEX")
-	c.AddressIndex = flag("ADDRESS_INDEX")
-	sec := num("MINING_REFRESH_SECONDS", 10)
+	dir, err := defaultDir()
 	if err != nil {
-		return c, err
+		return s, fmt.Errorf("%w: %w", ErrDefaultDir, err)
 	}
-	if sec > math.MaxInt64/uint64(time.Second) {
-		return c, fmt.Errorf("GALBEN_MINING_REFRESH_SECONDS: mining interval overflow")
+	s.DataDir = dir
+	return s, nil
+}
+
+// Validate checks the settings without opening files or sockets.
+func (s Settings) Validate() error {
+	_, err := s.Resolve()
+	return err
+}
+
+// Resolve checks the settings and converts them to the units that the modules
+// use.
+func (s Settings) Resolve() (Config, error) {
+	// Internal storage-only configurations may omit P2P. A node cannot.
+	if err := s.P2P.Validate(); err != nil {
+		return Config{}, err
 	}
-	c.MiningRefresh = time.Duration(sec) * time.Second
-	c.Validation = validation.DefaultLimits()
-	count := func(k string, d uint64) int {
-		n := num(k, d)
-		if err == nil && n > math.MaxInt32 {
-			err = fmt.Errorf("GALBEN_%s out of range", k)
-		}
-		return int(n)
+	if err := errors.Join(checkCounts("P2P", s.P2P), checkCounts("Validation", s.Validation)); err != nil {
+		return Config{}, err
 	}
-	c.Validation.MaxConcurrentBlockValidations = count("MAX_CONCURRENT_VALIDATIONS", 2)
-	c.Validation.MaxPendingBlocks = count("MAX_PENDING_BLOCKS", 128)
-	m := num("MAX_PENDING_MEMORY_MIB", 512)
-	if err != nil {
-		return c, err
+	if s.MiningRefreshSeconds > math.MaxInt64/uint64(time.Second) {
+		return Config{}, fmt.Errorf("MiningRefreshSeconds out of range")
 	}
-	if m > math.MaxInt64/MiB {
-		return c, fmt.Errorf("GALBEN_MAX_PENDING_MEMORY_MIB: pending memory overflow")
+	if s.Validation.MaxPendingMemoryMiB > math.MaxInt64/MiB {
+		return Config{}, fmt.Errorf("Validation.MaxPendingMemoryMiB out of range")
 	}
-	c.Validation.MaxPendingBlocksMemory = m * MiB
-	p, parseErr := loadP2P(get, count)
-	if err != nil {
-		return c, err
+	c := Config{
+		P2P:            s.P2P,
+		DataDir:        s.DataDir,
+		PruneGiB:       s.PruneGiB,
+		MempoolMiB:     s.MempoolMiB,
+		DBCacheMiB:     s.DBCacheMiB,
+		MinFreeDiskGiB: s.MinFreeDiskGiB,
+		TxIndex:        s.TxIndex,
+		AddressIndex:   s.AddressIndex,
+		MiningRefresh:  time.Duration(s.MiningRefreshSeconds) * time.Second,
+		Validation:     validation.DefaultLimits(),
 	}
-	if parseErr != nil {
-		return c, parseErr
-	}
-	c.P2P = p
+	c.Validation.MaxConcurrentBlockValidations = s.Validation.MaxConcurrentBlockValidations
+	c.Validation.MaxPendingBlocks = s.Validation.MaxPendingBlocks
+	c.Validation.MaxPendingBlocksMemory = s.Validation.MaxPendingMemoryMiB * MiB
 	// Zero keeps the default, which depends on the number of CPUs.
-	if n := count("SIGNATURE_WORKERS", 0); n != 0 {
+	if n := s.Validation.SignatureWorkers; n != 0 {
 		c.Validation.MaxSignatureWorkers = n
 	}
-	if err != nil {
-		return c, err
-	}
-	if err := c.validateSettings(); err != nil {
-		return c, err
-	}
-	// Resolve the directory last, so that ErrDefaultDir comes with valid
-	// settings.
-	if c.DataDir == "" {
-		c.DataDir, err = defaultDir()
-		if err != nil {
-			return c, fmt.Errorf("%w: %w", ErrDefaultDir, err)
-		}
+	if err := c.Validate(); err != nil {
+		return Config{}, err
 	}
 	return c, nil
+}
+
+// checkCounts limits every count of a group to 32 bits, so that the same
+// settings are valid on every platform.
+func checkCounts(group string, settings any) error {
+	v := reflect.ValueOf(settings)
+	for i := range v.NumField() {
+		if f := v.Field(i); f.CanInt() && f.Int() > math.MaxInt32 {
+			return fmt.Errorf("%s.%s out of range", group, v.Type().Field(i).Name)
+		}
+	}
+	return nil
 }
 
 // Validate checks a configuration that was built or modified by the caller.
 func (c Config) Validate() error {
 	if c.DataDir == "" {
-		return fmt.Errorf("GALBEN_DATA_DIR must not be empty")
+		return fmt.Errorf("DataDir must not be empty")
 	}
-	return c.validateSettings()
-}
-
-// validateSettings checks everything except the data directory.
-func (c Config) validateSettings() error {
 	if c.ReconstructionTimeout != 0 && (protocol.CompiledNetworkMode != protocol.TestNetwork || c.ReconstructionTimeout < time.Second) {
 		return fmt.Errorf("invalid testnet reconstruction timeout")
 	}
@@ -186,25 +192,25 @@ func (c Config) validateSettings() error {
 		}
 	}
 	if c.PruneGiB != 0 && c.PruneGiB < MinimumPruneGiB {
-		return fmt.Errorf("GALBEN_PRUNE_GIB must be 0 or at least %d", MinimumPruneGiB)
+		return fmt.Errorf("PruneGiB must be 0 or at least %d", MinimumPruneGiB)
 	}
 	switch {
 	case c.MinFreeDiskGiB > math.MaxInt64/GiB:
-		return fmt.Errorf("GALBEN_MIN_FREE_DISK_GIB out of range")
+		return fmt.Errorf("MinFreeDiskGiB out of range")
 	case c.PruneGiB > math.MaxInt64/GiB:
-		return fmt.Errorf("GALBEN_PRUNE_GIB out of range")
+		return fmt.Errorf("PruneGiB out of range")
 	case c.MempoolMiB == 0 || c.MempoolMiB > math.MaxInt64/MiB:
-		return fmt.Errorf("GALBEN_MEMPOOL_MIB out of range")
+		return fmt.Errorf("MempoolMiB out of range")
 	case c.DBCacheMiB == 0 || c.DBCacheMiB > math.MaxInt64/MiB:
-		return fmt.Errorf("GALBEN_DB_CACHE_MIB out of range")
+		return fmt.Errorf("DBCacheMiB out of range")
 	case c.MiningRefresh <= 0:
-		return fmt.Errorf("GALBEN_MINING_REFRESH_SECONDS must be positive")
+		return fmt.Errorf("MiningRefreshSeconds must be positive")
 	case c.Validation.MaxConcurrentBlockValidations < 1:
-		return fmt.Errorf("GALBEN_MAX_CONCURRENT_VALIDATIONS must be positive")
+		return fmt.Errorf("Validation.MaxConcurrentBlockValidations must be positive")
 	case c.Validation.MaxPendingBlocks < 1:
-		return fmt.Errorf("GALBEN_MAX_PENDING_BLOCKS must be positive")
+		return fmt.Errorf("Validation.MaxPendingBlocks must be positive")
 	case c.Validation.MaxPendingBlocksMemory == 0:
-		return fmt.Errorf("GALBEN_MAX_PENDING_MEMORY_MIB must be positive")
+		return fmt.Errorf("Validation.MaxPendingMemoryMiB must be positive")
 	}
 	// The validator applies its own checks to the limits.
 	_, err := validation.New(c.Validation)
