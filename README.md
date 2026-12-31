@@ -28,7 +28,17 @@ s.P2P.Port = 28445
 cfg, err := s.Resolve()
 ```
 
-`Resolve` returns an error that names the field when a value is out of range.
+When a value is not valid, `Resolve` returns a `*FieldError` that names the
+setting. It never contains the rejected value, so it is safe to show:
+
+| Field | Meaning |
+| --- | --- |
+| `Field` | Path of the setting, such as `PruneGiB` or `P2P.Port` |
+| `Code` | `required`, `below_minimum`, `above_maximum`, `out_of_range`, `invalid` or `testnet_only` |
+| `Limit` | Accepted limit, a range such as `1-65535`, or the name of the setting that limits this one. It can be empty. |
+
+The codes are stable. Use them, and not the text, to choose a message.
+
 `Settings.Validate` makes the same checks without returning the result, and
 `Config.Validate` repeats them on a configuration modified later.
 

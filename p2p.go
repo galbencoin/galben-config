@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"strconv"
 	"time"
 	"unsafe"
 
@@ -103,34 +104,75 @@ func (p P2P) Validate() error {
 		return err
 	}
 	if p.MemoryMiB < MinTransferMiB {
-		return fmt.Errorf("P2P.MemoryMiB must be at least %d MiB for full block downloads", MinTransferMiB)
+		return &FieldError{Field: "P2P.MemoryMiB", Code: CodeBelowMinimum, Limit: strconv.Itoa(MinTransferMiB), Message: fmt.Sprintf("P2P.MemoryMiB must be at least %d MiB for full block downloads", MinTransferMiB)}
 	}
-	if p.Port < 1 || p.Port > 65535 || int64(p.MemoryMiB) > math.MaxInt64/MiB || p.UploadMiBPerSecond > math.MaxInt/MiB || p.DownloadMiBPerSecond > math.MaxInt/MiB || p.UploadMiBPerSecond < 0 || p.DownloadMiBPerSecond < 0 {
-		return fmt.Errorf("invalid P2P port or transfer budget")
+	// Each setting on its own.
+	for _, x := range []struct {
+		name             string
+		value            int
+		minimum, maximum uint64
+	}{
+		{"P2P.Port", p.Port, 1, 65535},
+		{"P2P.MemoryMiB", p.MemoryMiB, uint64(MinTransferMiB), math.MaxInt64 / MiB},
+		{"P2P.UploadMiBPerSecond", p.UploadMiBPerSecond, 0, math.MaxInt / MiB},
+		{"P2P.DownloadMiBPerSecond", p.DownloadMiBPerSecond, 0, math.MaxInt / MiB},
+		{"P2P.MaxPeers", p.MaxPeers, 1, 65535},
+		// The initial request and all retries must fit in an int.
+		{"P2P.MaxRequestRetries", p.MaxRequestRetries, 0, math.MaxInt - 1},
+		{"P2P.HeadersTimeoutSeconds", p.HeadersTimeoutSeconds, 1, maxSeconds},
+		{"P2P.BlockDownloadIdleTimeoutSeconds", p.BlockDownloadIdleTimeoutSeconds, 1, maxSeconds},
+		{"P2P.BlockDownloadTimeoutSeconds", p.BlockDownloadTimeoutSeconds, 1, maxSeconds},
+		{"P2P.MempoolSyncIntervalSeconds", p.MempoolSyncIntervalSeconds, 1, maxSeconds},
+		{"P2P.TransactionTimeoutSeconds", p.TransactionTimeoutSeconds, 1, maxSeconds},
+	} {
+		if x.value < 0 || uint64(x.value) < x.minimum || uint64(x.value) > x.maximum {
+			return outOfRange(x.name, x.minimum, x.maximum)
+		}
 	}
-	if p.MaxPeers < 1 || p.MaxPeers > 65535 || p.MaxInbound < 0 || p.MaxInbound > p.MaxPeers || p.MinOutbound < 1 || p.MaxOutbound < p.MinOutbound || p.MaxOutbound > p.MaxPeers || p.MaxInbound+p.MinOutbound > p.MaxPeers || p.MaxPeersPerIP < 1 || p.MaxOutboundPeersPerIPv4Subnet < 1 || p.MaxOutboundPeersPerIPv6Subnet < 1 || p.MaxKnownPeers < 1 {
-		return fmt.Errorf("invalid P2P connection limits")
+	for _, x := range []struct {
+		name           string
+		value, minimum int
+	}{
+		{"P2P.MaxInbound", p.MaxInbound, 0},
+		{"P2P.MinOutbound", p.MinOutbound, 1},
+		{"P2P.MaxPeersPerIP", p.MaxPeersPerIP, 1},
+		{"P2P.MaxOutboundPeersPerIPv4Subnet", p.MaxOutboundPeersPerIPv4Subnet, 1},
+		{"P2P.MaxOutboundPeersPerIPv6Subnet", p.MaxOutboundPeersPerIPv6Subnet, 1},
+		{"P2P.MaxKnownPeers", p.MaxKnownPeers, 1},
+		{"P2P.MaxSyncPeers", p.MaxSyncPeers, 1},
+		{"P2P.MaxConcurrentBlockDownloads", p.MaxConcurrentBlockDownloads, 1},
+		{"P2P.MaxPendingHeaders", p.MaxPendingHeaders, 1},
+		{"P2P.MempoolSyncPeers", p.MempoolSyncPeers, 1},
+		{"P2P.MaxConcurrentTxRequests", p.MaxConcurrentTxRequests, 1},
+	} {
+		if x.value < x.minimum {
+			return belowMinimum(x.name, uint64(x.minimum))
+		}
 	}
-	// The initial request and all retries must fit in an int.
-	if p.MaxRequestRetries < 0 || p.MaxRequestRetries == math.MaxInt {
-		return fmt.Errorf("P2P.MaxRequestRetries out of range")
-	}
-	if p.MaxSyncPeers < 1 || p.MaxConcurrentBlockDownloads < 1 || p.MaxPendingHeaders < 1 || !validSeconds(p.HeadersTimeoutSeconds) || !validSeconds(p.BlockDownloadIdleTimeoutSeconds) || !validSeconds(p.BlockDownloadTimeoutSeconds) || p.BlockDownloadTimeoutSeconds < p.BlockDownloadIdleTimeoutSeconds || p.MempoolSyncPeers < 1 || !validSeconds(p.MempoolSyncIntervalSeconds) || p.MaxConcurrentTxRequests < 1 || !validSeconds(p.TransactionTimeoutSeconds) {
-		return fmt.Errorf("invalid P2P synchronization limits")
+	// Then the relations between them. The order keeps the sum in range.
+	switch {
+	case p.MaxInbound > p.MaxPeers:
+		return related("P2P.MaxInbound", CodeAboveMaximum, "P2P.MaxPeers")
+	case p.MaxOutbound < p.MinOutbound:
+		return related("P2P.MaxOutbound", CodeBelowMinimum, "P2P.MinOutbound")
+	case p.MaxOutbound > p.MaxPeers:
+		return related("P2P.MaxOutbound", CodeAboveMaximum, "P2P.MaxPeers")
+	case p.MaxInbound+p.MinOutbound > p.MaxPeers:
+		return related("P2P.MaxInbound", CodeAboveMaximum, "P2P.MaxPeers")
+	case p.BlockDownloadTimeoutSeconds < p.BlockDownloadIdleTimeoutSeconds:
+		return related("P2P.BlockDownloadTimeoutSeconds", CodeBelowMinimum, "P2P.BlockDownloadIdleTimeoutSeconds")
 	}
 	return nil
 }
 
-// validSeconds rejects values that would overflow time.Duration.
-func validSeconds(n int) bool {
-	return n > 0 && int64(n) <= math.MaxInt64/int64(time.Second)
-}
+// maxSeconds is the longest wait that fits in time.Duration.
+const maxSeconds = uint64(math.MaxInt64 / int64(time.Second))
 
 // ListenIPs returns the ordered listen policy. An empty address selects
 // IPv4 and IPv6 (IPv6 is optional); an explicit literal is mandatory.
 func (p P2P) ListenIPs() ([]netip.Addr, error) {
 	if p.LocalOnly && protocol.CompiledNetworkMode != protocol.TestNetwork {
-		return nil, fmt.Errorf("local-only P2P is available only in testnet")
+		return nil, &FieldError{Field: "P2P.LocalOnly", Code: CodeTestnetOnly, Message: "local-only P2P is available only in testnet"}
 	}
 	if p.ListenAddress == "" {
 		if p.LocalOnly {
@@ -141,10 +183,10 @@ func (p P2P) ListenIPs() ([]netip.Addr, error) {
 	ip, err := netip.ParseAddr(p.ListenAddress)
 	// Reject IPv4-mapped addresses, since they would hide the real family.
 	if err != nil || ip.Zone() != "" || ip.Is4In6() || ip.IsMulticast() {
-		return nil, fmt.Errorf("P2P listen address must be an unscoped IPv4 or IPv6 literal")
+		return nil, &FieldError{Field: "P2P.ListenAddress", Code: CodeInvalid, Message: "P2P listen address must be an unscoped IPv4 or IPv6 literal"}
 	}
 	if p.LocalOnly && !ip.IsLoopback() {
-		return nil, fmt.Errorf("local-only P2P requires a loopback listen address")
+		return nil, &FieldError{Field: "P2P.ListenAddress", Code: CodeInvalid, Limit: "loopback", Message: "local-only P2P requires a loopback listen address"}
 	}
 	return []netip.Addr{ip}, nil
 }

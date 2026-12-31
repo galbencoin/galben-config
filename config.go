@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"time"
 
 	"galben.org/node/internal/protocol"
@@ -135,10 +136,10 @@ func (s Settings) Resolve() (Config, error) {
 		return Config{}, err
 	}
 	if s.MiningRefreshSeconds > math.MaxInt64/uint64(time.Second) {
-		return Config{}, fmt.Errorf("MiningRefreshSeconds out of range")
+		return Config{}, outOfRange("MiningRefreshSeconds", 1, math.MaxInt64/uint64(time.Second))
 	}
 	if s.Validation.MaxPendingMemoryMiB > math.MaxInt64/MiB {
-		return Config{}, fmt.Errorf("Validation.MaxPendingMemoryMiB out of range")
+		return Config{}, outOfRange("Validation.MaxPendingMemoryMiB", 1, math.MaxInt64/MiB)
 	}
 	c := Config{
 		P2P:            s.P2P,
@@ -157,6 +158,9 @@ func (s Settings) Resolve() (Config, error) {
 	c.Validation.MaxPendingBlocksMemory = s.Validation.MaxPendingMemoryMiB * MiB
 	// Zero keeps the default, which depends on the number of CPUs.
 	if n := s.Validation.SignatureWorkers; n != 0 {
+		if n < 0 {
+			return Config{}, belowMinimum("Validation.SignatureWorkers", 0)
+		}
 		c.Validation.MaxSignatureWorkers = n
 	}
 	if err := c.Validate(); err != nil {
@@ -171,7 +175,8 @@ func checkCounts(group string, settings any) error {
 	v := reflect.ValueOf(settings)
 	for i := range v.NumField() {
 		if f := v.Field(i); f.CanInt() && f.Int() > math.MaxInt32 {
-			return fmt.Errorf("%s.%s out of range", group, v.Type().Field(i).Name)
+			name := group + "." + v.Type().Field(i).Name
+			return &FieldError{Field: name, Code: CodeAboveMaximum, Limit: strconv.Itoa(math.MaxInt32), Message: name + " out of range"}
 		}
 	}
 	return nil
@@ -180,7 +185,7 @@ func checkCounts(group string, settings any) error {
 // Validate checks a configuration that was built or modified by the caller.
 func (c Config) Validate() error {
 	if c.DataDir == "" {
-		return fmt.Errorf("DataDir must not be empty")
+		return &FieldError{Field: "DataDir", Code: CodeRequired, Message: "DataDir must not be empty"}
 	}
 	if c.ReconstructionTimeout != 0 && (protocol.CompiledNetworkMode != protocol.TestNetwork || c.ReconstructionTimeout < time.Second) {
 		return fmt.Errorf("invalid testnet reconstruction timeout")
@@ -192,25 +197,25 @@ func (c Config) Validate() error {
 		}
 	}
 	if c.PruneGiB != 0 && c.PruneGiB < MinimumPruneGiB {
-		return fmt.Errorf("PruneGiB must be 0 or at least %d", MinimumPruneGiB)
+		return &FieldError{Field: "PruneGiB", Code: CodeBelowMinimum, Limit: strconv.Itoa(MinimumPruneGiB), Message: fmt.Sprintf("PruneGiB must be 0 or at least %d", MinimumPruneGiB)}
 	}
 	switch {
 	case c.MinFreeDiskGiB > math.MaxInt64/GiB:
-		return fmt.Errorf("MinFreeDiskGiB out of range")
+		return outOfRange("MinFreeDiskGiB", 0, math.MaxInt64/GiB)
 	case c.PruneGiB > math.MaxInt64/GiB:
-		return fmt.Errorf("PruneGiB out of range")
+		return outOfRange("PruneGiB", 0, math.MaxInt64/GiB)
 	case c.MempoolMiB == 0 || c.MempoolMiB > math.MaxInt64/MiB:
-		return fmt.Errorf("MempoolMiB out of range")
+		return outOfRange("MempoolMiB", 1, math.MaxInt64/MiB)
 	case c.DBCacheMiB == 0 || c.DBCacheMiB > math.MaxInt64/MiB:
-		return fmt.Errorf("DBCacheMiB out of range")
+		return outOfRange("DBCacheMiB", 1, math.MaxInt64/MiB)
 	case c.MiningRefresh <= 0:
-		return fmt.Errorf("MiningRefreshSeconds must be positive")
+		return belowMinimum("MiningRefreshSeconds", 1)
 	case c.Validation.MaxConcurrentBlockValidations < 1:
-		return fmt.Errorf("Validation.MaxConcurrentBlockValidations must be positive")
+		return belowMinimum("Validation.MaxConcurrentBlockValidations", 1)
 	case c.Validation.MaxPendingBlocks < 1:
-		return fmt.Errorf("Validation.MaxPendingBlocks must be positive")
+		return belowMinimum("Validation.MaxPendingBlocks", 1)
 	case c.Validation.MaxPendingBlocksMemory == 0:
-		return fmt.Errorf("Validation.MaxPendingMemoryMiB must be positive")
+		return belowMinimum("Validation.MaxPendingMemoryMiB", 1)
 	}
 	// The validator applies its own checks to the limits.
 	_, err := validation.New(c.Validation)
