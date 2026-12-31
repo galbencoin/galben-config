@@ -22,5 +22,5 @@ require (
 	galben.org/node/internal/p2p v1.0.1-0.20261231110345-68d94df1f7ae
 	galben.org/node/internal/protocol v1.0.1-0.20261231110221-a9b93eb49032
 	galben.org/node/internal/transaction v1.0.1-0.20261231110247-a8a1b8781993
-	galben.org/node/internal/validation v1.0.1-0.20261231110526-db66bff218b8
+	galben.org/node/internal/validation v1.0.1-0.20261231124624-0c2d765e0944
 )
