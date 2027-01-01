@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"galben.org/node/internal/protocol"
 )
 
 // rejected returns the error of a configuration changed by edit.
@@ -44,6 +46,28 @@ func TestFieldErrors(t *testing.T) {
 		if got.Field != tc.field || got.Code != tc.code || got.Limit != tc.limit || strings.Contains(got.Message, "private-host") {
 			t.Fatal(*got, tc)
 		}
+	}
+}
+
+// The small budget exists only in testnet, and it cannot accompany the usual one.
+func TestPruneMiB(t *testing.T) {
+	testnet := protocol.CompiledNetworkMode == protocol.TestNetwork
+	s, _ := Defaults()
+	s.DataDir, s.PruneMiB = "data", 1
+	c, err := s.Resolve()
+	if (err == nil) != testnet || testnet && c.PruneBytes() != MiB {
+		t.Fatal(c.PruneBytes(), err)
+	}
+	if !testnet {
+		if got := rejected(t, func(s *Settings) { s.PruneMiB = 1 }); got.Field != "PruneMiB" || got.Code != CodeTestnetOnly {
+			t.Fatal(*got)
+		}
+	} else if got := rejected(t, func(s *Settings) { s.PruneMiB, s.PruneGiB = 1, MinimumPruneGiB }); got.Field != "PruneMiB" || got.Code != CodeInvalid {
+		t.Fatal(*got)
+	}
+	s.PruneMiB, s.PruneGiB = 0, MinimumPruneGiB
+	if c, err = s.Resolve(); err != nil || c.PruneBytes() != MinimumPruneGiB*GiB {
+		t.Fatal(c.PruneBytes(), err)
 	}
 }
 

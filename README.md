@@ -72,6 +72,7 @@ The names are the fields of `Settings`. No count may exceed 2147483647.
 | --- | ---: | --- |
 | `DataDir` | Platform default | Base data directory |
 | `PruneGiB` | 0 | Budget for historical blocks and undo data in GiB. Use 0 for full history or at least 5. |
+| `PruneMiB` | 0 | The same budget in MiB, without a minimum and instead of `PruneGiB`. Testnet only. |
 | `MinFreeDiskGiB` | 2 | Free space reserve in GiB. 0 disables the check. |
 | `DBCacheMiB` | 128 | Database cache in MiB |
 | `TxIndex` | false | Transaction index |

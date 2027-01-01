@@ -30,10 +30,12 @@ const (
 )
 
 // Settings holds the local options in the units that the user writes. Obtain a
-// complete value with Defaults before changing fields.
+// complete value with Defaults before changing fields. PruneMiB replaces
+// PruneGiB in testnet, without its minimum.
 type Settings struct {
 	DataDir                                          string
 	PruneGiB, MempoolMiB, DBCacheMiB, MinFreeDiskGiB uint64
+	PruneMiB                                         uint64
 	TxIndex, AddressIndex                            bool
 	MiningRefreshSeconds                             uint64
 	Validation                                       ValidationSettings
@@ -54,6 +56,7 @@ type Config struct {
 	P2P                                              P2P
 	DataDir                                          string
 	PruneGiB, MempoolMiB, DBCacheMiB, MinFreeDiskGiB uint64
+	PruneMiB                                         uint64
 	TxIndex, AddressIndex                            bool
 	MiningRefresh                                    time.Duration
 	ReconstructionTimeout                            time.Duration
@@ -92,6 +95,15 @@ func (c Config) Directory(mode protocol.NetworkMode) string {
 		name = "mainnet"
 	}
 	return filepath.Join(c.DataDir, name)
+}
+
+// PruneBytes returns the budget for historical blocks and undo data. Zero keeps
+// the full history.
+func (c Config) PruneBytes() uint64 {
+	if c.PruneMiB != 0 {
+		return c.PruneMiB * MiB
+	}
+	return c.PruneGiB * GiB
 }
 
 // Defaults returns the default settings. GALBEN_* environment variables are
@@ -145,6 +157,7 @@ func (s Settings) Resolve() (Config, error) {
 		P2P:            s.P2P,
 		DataDir:        s.DataDir,
 		PruneGiB:       s.PruneGiB,
+		PruneMiB:       s.PruneMiB,
 		MempoolMiB:     s.MempoolMiB,
 		DBCacheMiB:     s.DBCacheMiB,
 		MinFreeDiskGiB: s.MinFreeDiskGiB,
@@ -200,6 +213,12 @@ func (c Config) Validate() error {
 		return &FieldError{Field: "PruneGiB", Code: CodeBelowMinimum, Limit: strconv.Itoa(MinimumPruneGiB), Message: fmt.Sprintf("PruneGiB must be 0 or at least %d", MinimumPruneGiB)}
 	}
 	switch {
+	case c.PruneMiB != 0 && protocol.CompiledNetworkMode != protocol.TestNetwork:
+		return &FieldError{Field: "PruneMiB", Code: CodeTestnetOnly, Message: "PruneMiB is available only in testnet"}
+	case c.PruneMiB != 0 && c.PruneGiB != 0:
+		return &FieldError{Field: "PruneMiB", Code: CodeInvalid, Message: "PruneMiB and PruneGiB are mutually exclusive"}
+	case c.PruneMiB > math.MaxInt64/MiB:
+		return outOfRange("PruneMiB", 0, math.MaxInt64/MiB)
 	case c.MinFreeDiskGiB > math.MaxInt64/GiB:
 		return outOfRange("MinFreeDiskGiB", 0, math.MaxInt64/GiB)
 	case c.PruneGiB > math.MaxInt64/GiB:
